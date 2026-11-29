@@ -615,6 +615,41 @@ class PurchaseRequestController extends Controller
         return $candidate;
     }
 
+    private function procurementChecklist(PurchaseRequest $purchaseRequest): array
+    {
+        $total = (float) $purchaseRequest->total_amount;
+        $types = $purchaseRequest->lines
+            ->map(fn ($line) => strtolower((string) ($line->item_type ?: $line->procurementItem?->item_type ?: 'goods')))
+            ->unique()
+            ->values();
+
+        $fulfillment = $types->contains(fn ($type) => in_array($type, ['service', 'hotel'], true)) ? 'SCN' : 'GRN';
+        if ($total <= 2000000) {
+            $route = 'direct_receipt';
+            $requirement = 'Tidak perlu quotation';
+        } elseif ($total <= 10000000) {
+            $route = 'rfq_one_quotation';
+            $requirement = 'Upload 1 quotation vendor';
+        } elseif ($total <= 150000000) {
+            $route = 'rfq_three_quotations_cba';
+            $requirement = 'Upload minimal 3 quotation vendor';
+        } elseif ($total <= 250000000) {
+            $route = 'rfq_five_quotations_cba';
+            $requirement = 'Upload minimal 5 quotation vendor';
+        } else {
+            $route = 'open_tender_cba';
+            $requirement = 'Upload minimal 5 quotation + 5 anggota komite';
+        }
+
+        return [
+            'item_types' => $types,
+            'total_amount' => $total,
+            'route' => $route,
+            'requirement' => $requirement,
+            'fulfillment' => $fulfillment,
+        ];
+    }
+
     private function format(PurchaseRequest $purchaseRequest): array
     {
         $purchaseRequest->loadMissing($this->with);
@@ -663,6 +698,7 @@ class PurchaseRequestController extends Controller
             'justification' => $purchaseRequest->justification,
             'status' => $purchaseRequest->status,
             'procurement_route' => $purchaseRequest->procurement_route,
+            'procurement_checklist' => $this->procurementChecklist($purchaseRequest),
             'rfqs' => $purchaseRequest->rfqs->map(fn ($rfq) => [
                 'id' => $rfq->id,
                 'quotation_count' => $rfq->quotations->count(),
