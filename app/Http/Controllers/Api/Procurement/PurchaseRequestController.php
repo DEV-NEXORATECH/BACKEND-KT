@@ -41,6 +41,7 @@ class PurchaseRequestController extends Controller
         'lines.procurementItem.unitOfMeasure:id,code,name',
         'rfqs.quotations:id,rfq_id,attachment_name,attachment_path',
         'rfqs.cba:id,rfq_id,status',
+        'waivers:id,purchase_request_id,status,justification',
         'supplierInvoices:id,purchase_request_id,invoice_number,status,match_status,total_amount',
         'purchaseOrders:id,purchase_request_id,po_number,status,approved_at',
         'scns:id,purchase_request_id,scn_number,status,issued_at',
@@ -697,7 +698,7 @@ class PurchaseRequestController extends Controller
             ] : null,
             'justification' => $purchaseRequest->justification,
             'status' => $purchaseRequest->status,
-            'procurement_route' => $purchaseRequest->procurement_route,
+            'procurement_route' => $purchaseRequest->procurement_route ?: ($purchaseRequest->waivers->isNotEmpty() ? 'waiver' : null),
             'procurement_checklist' => $this->procurementChecklist($purchaseRequest),
             'rfqs' => $purchaseRequest->rfqs->map(fn ($rfq) => [
                 'id' => $rfq->id,

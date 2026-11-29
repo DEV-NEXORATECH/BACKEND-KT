@@ -104,6 +104,11 @@ class PurchaseRequest extends Model
         return $this->hasMany(Rfq::class);
     }
 
+    public function waivers(): HasMany
+    {
+        return $this->hasMany(ProcurementWaiver::class, 'purchase_request_id');
+    }
+
     public function supplierInvoices(): HasMany
     {
         return $this->hasMany(SupplierInvoice::class);
