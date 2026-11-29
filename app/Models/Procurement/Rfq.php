@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
 /**
  * @property int $id
@@ -18,6 +19,9 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property int $purchase_request_id
  * @property string $status
  * @property string $rfq_number
+ * @property Carbon|null $rfq_date
+ * @property Carbon|null $submission_deadline
+ * @property Carbon|null $required_delivery_date
  */
 class Rfq extends Model
 {

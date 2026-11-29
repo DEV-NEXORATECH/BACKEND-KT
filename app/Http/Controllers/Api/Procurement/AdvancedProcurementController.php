@@ -12,6 +12,7 @@ use App\Services\Rbac\DataScopeService;
 use App\Services\Approval\ApprovalWorkflowService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
@@ -21,8 +22,8 @@ class AdvancedProcurementController extends Controller
     private function procurementThreshold(float $amount): array
     {
         return match (true) {
-            $amount <= 2000000 => ['process' => 'direct', 'min_quotes' => 0, 'requires_cba' => false],
-            $amount <= 10000000 => ['process' => 'direct', 'min_quotes' => 1, 'requires_cba' => false],
+            $amount <= 2000000 => ['process' => 'direct_po', 'min_quotes' => 0, 'requires_cba' => false],
+            $amount <= 10000000 => ['process' => 'rfq', 'min_quotes' => 1, 'requires_cba' => false],
             $amount <= 50000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => true],
             $amount <= 150000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => true],
             $amount <= 250000000 => ['process' => 'limited_tender', 'min_quotes' => 5, 'requires_cba' => true],
@@ -41,13 +42,17 @@ class AdvancedProcurementController extends Controller
     {
         $query = $this->rfqListingQuery($request)->whereHas('quotations');
         app(DataScopeService::class)->applyRelatedProjectScope($query, $request->user(), 'created_by', 'purchaseRequest');
-        $rfqRows = $query->latest('id')->get()->map(fn (Rfq $rfq) => $this->formatRfq($rfq));
+        $rfqRows = $query->latest('id')->get()->map(function ($rfq) {
+            /** @var Rfq $rfq */
+            return $this->formatRfq($rfq);
+        });
         $standalone = ComparativeBidAnalysis::with(['purchaseRequest.lines', 'selectedVendor:id,code,name', 'selectedQuotation'])
             ->whereNull('rfq_id')
             ->whereNotNull('purchase_request_id')
             ->when($request->filled('fiscal_year_id'), fn ($q) => $q->whereHas('purchaseRequest', fn ($pr) => $pr->where('fiscal_year_id', (int) $request->query('fiscal_year_id'))))
             ->get()
-            ->map(function (ComparativeBidAnalysis $cba) {
+            ->map(function ($cba) {
+                /** @var ComparativeBidAnalysis $cba */
                 return [
                     'id' => null,
                     'rfq_number' => null,
@@ -61,7 +66,7 @@ class AdvancedProcurementController extends Controller
         return response()->json(['success' => true, 'data' => $items, 'meta' => ['current_page' => 1, 'last_page' => 1, 'per_page' => $items->count(), 'total' => $items->count()]]);
     }
 
-    private function rfqResponse($query, Request $request): JsonResponse
+    private function rfqResponse(Builder $query, Request $request): JsonResponse
     {
         $query = $request->query('sort') === 'oldest' ? $query->oldest('id') : $query->latest('id');
         $rows = $request->has('page') || $request->has('per_page')
@@ -71,7 +76,7 @@ class AdvancedProcurementController extends Controller
         return response()->json(['success' => true, 'data' => collect($items)->map(fn (Rfq $rfq) => $this->formatRfq($rfq)), 'meta' => $rows ? ['current_page' => $rows->currentPage(), 'last_page' => $rows->lastPage(), 'per_page' => $rows->perPage(), 'total' => $rows->total()] : null]);
     }
 
-    private function rfqListingQuery(Request $request)
+    private function rfqListingQuery(Request $request): Builder
     {
         return Rfq::with(['purchaseRequest.lines', 'purchaseRequest.project:id,name', 'purchaseRequest.vendor:id,code,name', 'vendors:id,code,name,address', 'quotations.vendor:id,code,name,address', 'cba.selectedVendor:id,code,name,address'])
             ->when($request->filled('fiscal_year_id'), fn ($query) => $query->where('fiscal_year_id', (int) $request->query('fiscal_year_id')));
@@ -116,6 +121,9 @@ class AdvancedProcurementController extends Controller
         ]);
 
         $policy = $this->procurementThreshold((float) $purchaseRequest->total_amount);
+        if ($policy['min_quotes'] === 0) {
+            throw ValidationException::withMessages(['status' => 'Nilai PR sampai Rp2.000.000 menggunakan Direct PO, bukan RFQ.']);
+        }
         if (count($data['vendor_ids']) < $policy['min_quotes']) {
             throw ValidationException::withMessages([
                 'vendor_ids' => "Nilai PR membutuhkan minimal {$policy['min_quotes']} quotation/vendor sesuai threshold procurement.",
@@ -226,6 +234,9 @@ class AdvancedProcurementController extends Controller
     {
         $rfq->loadMissing('purchaseRequest');
         $policy = $this->procurementThreshold((float) $rfq->purchaseRequest?->total_amount);
+        if (! $policy['requires_cba']) {
+            throw ValidationException::withMessages(['status' => 'Nilai PR ini menggunakan RFQ + quotation langsung ke PO, tanpa CBA.']);
+        }
         if ($rfq->quotations()->count() < $policy['min_quotes']) {
             throw ValidationException::withMessages([
                 'quotations' => "CBA membutuhkan minimal {$policy['min_quotes']} quotation yang tercatat.",
@@ -308,6 +319,9 @@ class AdvancedProcurementController extends Controller
     {
         if ($purchaseRequest->status !== 'approved') {
             throw ValidationException::withMessages(['status' => 'CBA hanya dapat dibuat dari PR approved.']);
+        }
+        if (! $this->procurementThreshold((float) $purchaseRequest->total_amount)['requires_cba']) {
+            throw ValidationException::withMessages(['status' => 'Nilai PR ini tidak memerlukan CBA.']);
         }
 
         if ($purchaseRequest->procurement_route !== 'rfq' || ! $purchaseRequest->rfqs()->whereHas('quotations')->exists()) {

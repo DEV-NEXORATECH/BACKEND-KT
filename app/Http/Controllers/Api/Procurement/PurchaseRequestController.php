@@ -41,9 +41,10 @@ class PurchaseRequestController extends Controller
         'lines.procurementItem.unitOfMeasure:id,code,name',
         'rfqs.quotations:id,rfq_id,attachment_name,attachment_path',
         'rfqs.cba:id,rfq_id,status',
-        'waivers:id,purchase_request_id,status,justification',
+        'waivers:id,purchase_request_id,status',
         'supplierInvoices:id,purchase_request_id,invoice_number,status,match_status,total_amount',
         'purchaseOrders:id,purchase_request_id,po_number,status,approved_at',
+        'purchaseOrders.goodsReceipts:id,purchase_order_id,grn_number,status',
         'scns:id,purchase_request_id,scn_number,status,issued_at',
     ];
 
@@ -626,7 +627,7 @@ class PurchaseRequestController extends Controller
 
         $fulfillment = $types->contains(fn ($type) => in_array($type, ['service', 'hotel'], true)) ? 'SCN' : 'GRN';
         if ($total <= 2000000) {
-            $route = 'direct_receipt';
+            $route = 'direct_po';
             $requirement = 'Tidak perlu quotation';
         } elseif ($total <= 10000000) {
             $route = 'rfq_one_quotation';
@@ -651,9 +652,32 @@ class PurchaseRequestController extends Controller
         ];
     }
 
+    private function procurementRouteLabel(PurchaseRequest $purchaseRequest, array $checklist): string
+    {
+        return match ($purchaseRequest->procurement_route) {
+            'waiver' => 'Waiver · Justification · Approval Pengurus',
+            'rfq' => match ($checklist['route']) {
+                'open_tender_cba' => 'Open Tender · 5 Quotations · CBA · 5 Committee Members',
+                'rfq_five_quotations_cba' => 'RFQ · 5 Quotations · CBA',
+                'rfq_three_quotations_cba' => 'RFQ · 3 Quotations · CBA',
+                default => 'RFQ · 1 Quotation · PO/Contract',
+            },
+            'direct_po' => 'Direct PO / PO Contract',
+            'direct_receipt' => 'Direct · Receipt/Invoice · Cash/EBT',
+            default => match ($checklist['route']) {
+                'direct_po' => 'Direct PO / PO Contract',
+                'rfq_one_quotation' => 'RFQ · 1 Quotation · PO/Contract',
+                'rfq_three_quotations_cba' => 'RFQ · 3 Quotations · CBA',
+                'rfq_five_quotations_cba' => 'RFQ · 5 Quotations · CBA',
+                default => 'Open Tender · 5 Quotations · CBA · 5 Committee Members',
+            },
+        };
+    }
+
     private function format(PurchaseRequest $purchaseRequest): array
     {
         $purchaseRequest->loadMissing($this->with);
+        $checklist = $this->procurementChecklist($purchaseRequest);
 
         return [
             'id' => $purchaseRequest->id,
@@ -698,8 +722,9 @@ class PurchaseRequestController extends Controller
             ] : null,
             'justification' => $purchaseRequest->justification,
             'status' => $purchaseRequest->status,
-            'procurement_route' => $purchaseRequest->procurement_route ?: ($purchaseRequest->waivers->isNotEmpty() ? 'waiver' : null),
-            'procurement_checklist' => $this->procurementChecklist($purchaseRequest),
+            'procurement_route' => $purchaseRequest->procurement_route,
+            'procurement_checklist' => $checklist,
+            'procurement_route_label' => $this->procurementRouteLabel($purchaseRequest, $checklist),
             'rfqs' => $purchaseRequest->rfqs->map(fn ($rfq) => [
                 'id' => $rfq->id,
                 'quotation_count' => $rfq->quotations->count(),
@@ -713,6 +738,11 @@ class PurchaseRequestController extends Controller
                 'po_number' => $po->po_number,
                 'status' => $po->status,
                 'approved_at' => $po->approved_at?->toISOString(),
+                'goods_receipts' => $po->goodsReceipts->map(fn ($grn) => [
+                    'id' => $grn->id,
+                    'grn_number' => $grn->grn_number,
+                    'status' => $grn->status,
+                ])->values(),
             ])->values(),
             'supplier_invoices' => $purchaseRequest->supplierInvoices->map(fn ($invoice) => [
                 'id' => $invoice->id,
@@ -721,7 +751,8 @@ class PurchaseRequestController extends Controller
                 'match_status' => $invoice->match_status,
                 'total_amount' => $invoice->total_amount,
             ])->values(),
-            'approval_progress' => app(\App\Services\Approval\ApprovalWorkflowService::class)->progressFor('procurement', $purchaseRequest, request()->user()),
+            'waiver_status' => $purchaseRequest->waivers->sortByDesc('id')->first()?->status,
+            'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('procurement', $purchaseRequest, request()->user()),
             'decision_notes' => $purchaseRequest->decision_notes,
             'total_amount' => $purchaseRequest->total_amount,
             'lines' => $purchaseRequest->lines->map(fn ($line) => [

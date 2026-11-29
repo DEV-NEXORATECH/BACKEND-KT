@@ -20,13 +20,13 @@ class AdvancedProcurementTest extends TestCase
 
     public function test_rfq_cba_and_po_from_selected_vendor(): void
     {
-        [$user, $pr, $vendorA, $vendorB] = $this->fixture();
+        [$user, $pr, $vendorA, $vendorB, $vendorC] = $this->fixture();
 
         $rfqResponse = $this->actingAs($user, 'sanctum')
             ->postJson("/api/v1/procurement/purchase-requests/{$pr->id}/rfqs", [
                 'rfq_date' => '2026-09-20',
                 'submission_deadline' => '2026-09-25',
-                'vendor_ids' => [$vendorA->id, $vendorB->id],
+                'vendor_ids' => [$vendorA->id, $vendorB->id, $vendorC->id],
                 'terms' => 'Submit best offer',
             ])
             ->assertCreated()
@@ -55,6 +55,17 @@ class AdvancedProcurementTest extends TestCase
             'delivery_terms' => '5 days',
             'quotation_document' => UploadedFile::fake()->create('quotation-b.pdf', 20, 'application/pdf'),
         ])->assertCreated()->json('data.id');
+
+        $this->post("/api/v1/procurement/rfqs/{$rfqId}/quotations", [
+            'vendor_id' => $vendorC->id,
+            'quotation_number' => 'Q-C',
+            'quotation_date' => '2026-09-21',
+            'total_amount' => 970,
+            'technical_score' => 90,
+            'financial_score' => 92,
+            'delivery_terms' => '6 days',
+            'quotation_document' => UploadedFile::fake()->create('quotation-c.pdf', 20, 'application/pdf'),
+        ])->assertCreated();
 
         $cbaId = $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/cba", [
             'analysis_date' => '2026-09-22',
@@ -117,12 +128,13 @@ class AdvancedProcurementTest extends TestCase
         $user = User::factory()->create(['role_id' => $role->id]);
         $vendorA = Vendor::create(['code' => 'V-A', 'name' => 'Vendor A', 'type' => 'company', 'is_active' => true]);
         $vendorB = Vendor::create(['code' => 'V-B', 'name' => 'Vendor B', 'type' => 'company', 'is_active' => true]);
+        $vendorC = Vendor::create(['code' => 'V-C', 'name' => 'Vendor C', 'type' => 'company', 'is_active' => true]);
         $category = BudgetCategory::create(['code' => 'CAT', 'name' => 'Category', 'is_active' => true]);
         $account = ChartOfAccount::create(['code' => '5100', 'name' => 'Expense', 'account_type' => 'expense', 'normal_balance' => 'debit', 'level' => 1, 'is_header' => false, 'is_active' => true]);
-        $budgetLine = BudgetLine::create(['budget_category_id' => $category->id, 'line_code' => 'BL-1', 'description' => 'Budget', 'total_amount' => 5000, 'gl_account_id' => $account->id, 'is_active' => true]);
+        $budgetLine = BudgetLine::create(['budget_category_id' => $category->id, 'line_code' => 'BL-1', 'description' => 'Budget', 'total_amount' => 20000000, 'gl_account_id' => $account->id, 'is_active' => true]);
         $pr = PurchaseRequest::create(['pr_number' => 'PR-ADV-001', 'request_date' => '2026-09-20', 'requester_id' => $user->id, 'justification' => 'Advanced procurement', 'status' => 'approved']);
-        $pr->lines()->create(['budget_line_id' => $budgetLine->id, 'item_description' => 'Equipment', 'quantity' => 1, 'unit_price' => 1000, 'total_amount' => 1000, 'line_order' => 1]);
+        $pr->lines()->create(['budget_line_id' => $budgetLine->id, 'item_description' => 'Equipment', 'quantity' => 1, 'unit_price' => 15000000, 'total_amount' => 15000000, 'line_order' => 1]);
 
-        return [$user, $pr, $vendorA, $vendorB];
+        return [$user, $pr, $vendorA, $vendorB, $vendorC];
     }
 }

@@ -320,20 +320,25 @@ class ProcurementFulfillmentController extends Controller
             throw ValidationException::withMessages(['status' => 'PO hanya dapat dibuat dari PR approved.']);
         }
 
-        if ((float) $purchaseRequest->total_amount > 10000000) {
-            throw ValidationException::withMessages(['status' => 'PR di atas Rp10.000.000 wajib melalui RFQ, quotation, dan CBA sebelum PO/Contract.']);
-        }
+        $amount = (float) $purchaseRequest->total_amount;
+        $route = $purchaseRequest->procurement_route;
         $waiverApproved = ProcurementWaiver::query()
             ->where('purchase_request_id', $purchaseRequest->id)
             ->whereIn('status', ['approved', 'completed'])
             ->exists();
-        if ($purchaseRequest->procurement_route === 'waiver' && ! $waiverApproved) {
+        if ($route === 'waiver' && ! $waiverApproved) {
             throw ValidationException::withMessages(['procurement_route' => 'Waiver harus disetujui sebelum PO dibuat.']);
         }
-        if ($purchaseRequest->procurement_route && ! in_array($purchaseRequest->procurement_route, ['direct_po', 'waiver'], true)) {
+        if ($route === 'rfq') {
             throw ValidationException::withMessages(['procurement_route' => 'PR ini belum menyelesaikan jalur procurement yang dipilih.']);
         }
-        if (! $purchaseRequest->procurement_route) {
+        if ($route !== 'waiver' && $amount > 2000000) {
+            throw ValidationException::withMessages(['status' => 'PR di atas Rp2.000.000 wajib melalui RFQ dan quotation sebelum PO/Contract.']);
+        }
+        if ($route && ! in_array($route, ['direct_po', 'waiver'], true)) {
+            throw ValidationException::withMessages(['procurement_route' => 'PR ini belum menyelesaikan jalur procurement yang dipilih.']);
+        }
+        if (! $route) {
             $purchaseRequest->update(['procurement_route' => 'direct_po']);
         }
 
@@ -480,6 +485,10 @@ class ProcurementFulfillmentController extends Controller
         if ($purchaseOrder->status !== 'approved') {
             throw ValidationException::withMessages(['status' => 'GRN hanya dapat dibuat dari PO approved.']);
         }
+        $purchaseOrder->loadMissing('purchaseRequest.lines');
+        if ($purchaseOrder->purchaseRequest?->lines->contains(fn ($line) => in_array(strtolower((string) ($line->item_type ?: $line->procurementItem?->item_type ?: 'goods')), ['service', 'hotel'], true))) {
+            throw ValidationException::withMessages(['purchase_order_id' => 'PO untuk service/hotel harus dilanjutkan dengan SCN, bukan GRN.']);
+        }
 
         $data = $request->validate([
             'grn_number' => ['nullable', 'string', 'max:80', 'unique:goods_receipts,grn_number'],
@@ -592,6 +601,9 @@ class ProcurementFulfillmentController extends Controller
         }
         if ((float) $purchaseRequest->total_amount > 2000000) {
             throw ValidationException::withMessages(['total_amount' => 'Jalur direct hanya untuk nilai sampai Rp2.000.000.']);
+        }
+        if ($purchaseRequest->procurement_route !== 'direct_receipt') {
+            throw ValidationException::withMessages(['procurement_route' => 'PR baru menggunakan Direct PO; direct invoice hanya tersedia untuk transaksi legacy yang sudah ber-route direct_receipt.']);
         }
 
         $data = $request->validate([
@@ -760,7 +772,7 @@ class ProcurementFulfillmentController extends Controller
             'supplier_acceptance_title' => $po->supplier_acceptance_title,
             'terms' => $po->terms,
             'status' => $po->status,
-            'approval_progress' => app(\App\Services\Approval\ApprovalWorkflowService::class)->progressFor('po', $po, request()->user()),
+            'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('po', $po, request()->user()),
             'subtotal_amount' => $po->subtotal_amount,
             'total_amount' => $po->total_amount,
             'approved_by_name' => $po->approvedBy?->name,
@@ -874,7 +886,7 @@ class ProcurementFulfillmentController extends Controller
             'invoice_date' => $invoice->invoice_date?->toDateString(),
             'due_date' => $invoice->due_date?->toDateString(),
             'status' => $invoice->status,
-            'approval_progress' => app(\App\Services\Approval\ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
+            'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
             'match_status' => $invoice->match_status,
             'total_amount' => $invoice->total_amount,
             'lines' => $invoice->lines,

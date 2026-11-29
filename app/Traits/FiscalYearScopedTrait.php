@@ -4,13 +4,17 @@ namespace App\Traits;
 
 use App\Models\Master\FiscalYear;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Schema;
 
 trait FiscalYearScopedTrait
 {
     protected static function bootFiscalYearScopedTrait(): void
     {
-        static::addGlobalScope('fiscal_year_context', function (Builder $query) {
+        /** @var class-string<Model> $modelClass */
+        $modelClass = static::class;
+
+        $modelClass::addGlobalScope('fiscal_year_context', function (Builder $query) {
             if (! function_exists('request')) {
                 return;
             }
@@ -53,7 +57,7 @@ trait FiscalYearScopedTrait
             }
         });
 
-        static::creating(function ($model) {
+        $modelClass::creating(function ($model) {
             if (! $model->getAttribute('fiscal_year_id') && function_exists('request')) {
                 $fiscalYearId = request()->query('fiscal_year_id')
                     ?: request()->header('X-Fiscal-Year-Id')

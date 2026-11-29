@@ -4,12 +4,11 @@ namespace App\Services\Rbac;
 
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 
 class DataScopeService
 {
-    /**
-     * Determine if the user has full access across all data for a specific area.
-     */
+    /** Determine if the user has full access across all data for a specific area. */
     public function canAccessAll(User $user, array $overridePermissions = []): bool
     {
         $roleSlug = $user->role?->slug;
@@ -42,6 +41,10 @@ class DataScopeService
      *
      * A user sees records they own, records on projects they are explicitly
      * assigned to, or everything when they have full-access privileges.
+     *
+     * @template TModel of Model
+     * @param Builder<TModel> $query
+     * @return Builder<TModel>
      */
     public function applyScope(
         Builder $query,
@@ -78,7 +81,13 @@ class DataScopeService
         return $query;
     }
 
-    /** Apply owner-or-assigned-project scope through a model relationship. */
+    /**
+     * Apply owner-or-assigned-project scope through a model relationship.
+     *
+     * @template TModel of Model
+     * @param Builder<TModel> $query
+     * @return Builder<TModel>
+     */
     public function applyRelatedProjectScope(Builder $query, User $user, string $ownerColumn, string $relationPath): Builder
     {
         if ($this->canAccessAll($user)) {

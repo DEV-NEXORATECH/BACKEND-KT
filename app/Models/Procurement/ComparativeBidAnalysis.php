@@ -7,6 +7,7 @@ use App\Traits\AuditTrailTrait;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
 /**
  * @property int $id
@@ -15,6 +16,8 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string $status
  * @property int|null $selected_vendor_id
  * @property int|null $selected_quotation_id
+ * @property Carbon|null $analysis_date
+ * @property Carbon|null $approved_at
  */
 class ComparativeBidAnalysis extends Model
 {

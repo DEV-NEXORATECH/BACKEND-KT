@@ -6,7 +6,13 @@ use App\Models\Master\Vendor;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property int $id
+ * @property int $vendor_id
+ * @property Carbon|null $quotation_date
+ */
 class VendorQuotation extends Model
 {
     use SoftDeletes;

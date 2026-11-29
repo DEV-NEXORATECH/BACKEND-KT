@@ -3,6 +3,7 @@
 namespace App\Models\Procurement;
 
 use App\Models\Master\Department;
+use App\Models\Master\FiscalYear;
 use App\Models\Master\Project;
 use App\Models\Master\Vendor;
 use App\Models\User;
@@ -14,14 +15,45 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
 /**
  * @property int $id
+ * @property int|null $fiscal_year_id
+ * @property string $pr_number
+ * @property Carbon|null $request_date
+ * @property Carbon|null $required_date
+ * @property string|null $country
+ * @property string|null $office
+ * @property string|null $requester_name
+ * @property string|null $requester_program
+ * @property string|null $requester_email
+ * @property string|null $requester_phone
+ * @property string|null $requester_address
+ * @property string|null $destination
+ * @property string|null $donor_name
+ * @property string|null $delivery_method
+ * @property string|null $requirements
+ * @property string|null $preferred_incoterm
+ * @property string|null $shipping_requirements
+ * @property string|null $justification
  * @property string $status
  * @property string|null $procurement_route
- * @property float|string $total_amount
+ * @property string $total_amount
  * @property int|null $requester_id
+ * @property int|null $department_id
+ * @property int|null $project_id
  * @property int|null $vendor_id
+ * @property string|null $decision_notes
+ * @property Carbon|null $submitted_at
+ * @property Carbon|null $approved_at
+ * @property Carbon|null $rejected_at
+ * @property int|null $created_by
+ * @property int|null $updated_by
+ * @property int|null $deleted_by
+ * @property Carbon|null $created_at
+ * @property Carbon|null $updated_at
+ * @property-read FiscalYear|null $fiscalYear
  */
 class PurchaseRequest extends Model
 {

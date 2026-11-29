@@ -9,7 +9,17 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Carbon;
 
+/**
+ * @property int $id
+ * @property string|null $invoice_number
+ * @property Carbon|null $invoice_date
+ * @property Carbon|null $due_date
+ * @property string|null $status
+ * @property string|null $match_status
+ * @property string|float|null $total_amount
+ */
 class SupplierInvoice extends Model
 {
     use SoftDeletes, AuditTrailTrait, FiscalYearScopedTrait;
