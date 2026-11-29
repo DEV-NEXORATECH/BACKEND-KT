@@ -8,6 +8,7 @@ use App\Models\Procurement\PurchaseRequest;
 use App\Services\Approval\ApprovalWorkflowService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 
 class ProcurementWaiverController extends Controller
@@ -108,7 +109,7 @@ class ProcurementWaiverController extends Controller
             'vendor_name' => ['nullable', 'string', 'max:200'],
             'total_amount' => ['required', 'numeric', 'min:0'],
             'description' => ['required', 'string', 'max:255'],
-            'justification' => ['nullable', 'string'],
+            'justification' => ['required', 'string', 'min:20'],
             'attachment_name' => ['nullable', 'string', 'max:255'],
             'attachment_path' => ['nullable', 'string', 'max:255'],
             'date' => ['nullable', 'date'],
@@ -145,7 +146,7 @@ class ProcurementWaiverController extends Controller
 
         $data['created_by'] = $request->user()?->id;
 
-        if ($data['purchase_request_id']) {
+        if (!empty($data['purchase_request_id'])) {
             $purchaseRequest = PurchaseRequest::findOrFail($data['purchase_request_id']);
             if ($purchaseRequest->status !== 'approved') {
                 throw ValidationException::withMessages(['purchase_request_id' => 'Waiver hanya dapat dibuat dari PR approved.']);
@@ -188,7 +189,7 @@ class ProcurementWaiverController extends Controller
             'vendor_name' => ['nullable', 'string', 'max:200'],
             'total_amount' => ['sometimes', 'numeric', 'min:0'],
             'description' => ['sometimes', 'string', 'max:255'],
-            'justification' => ['sometimes', 'string'],
+            'justification' => ['sometimes', 'string', 'min:20'],
             'attachment_name' => ['nullable', 'string', 'max:255'],
             'date' => ['sometimes', 'date'],
             'donor_name' => ['nullable', 'string', 'max:200'],

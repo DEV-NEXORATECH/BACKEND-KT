@@ -221,11 +221,6 @@ class AdvancedProcurementController extends Controller
     {
         $rfq->loadMissing('purchaseRequest');
         $policy = $this->procurementThreshold((float) $rfq->purchaseRequest?->total_amount);
-        if (! $policy['requires_cba']) {
-            throw ValidationException::withMessages([
-                'status' => 'CBA hanya wajib untuk nilai pengadaan mulai Rp10.000.001.',
-            ]);
-        }
         if ($rfq->quotations()->count() < $policy['min_quotes']) {
             throw ValidationException::withMessages([
                 'quotations' => "CBA membutuhkan minimal {$policy['min_quotes']} quotation yang tercatat.",
@@ -310,6 +305,10 @@ class AdvancedProcurementController extends Controller
             throw ValidationException::withMessages(['status' => 'CBA hanya dapat dibuat dari PR approved.']);
         }
 
+        if ($purchaseRequest->procurement_route !== 'rfq' || ! $purchaseRequest->rfqs()->whereHas('quotations')->exists()) {
+            throw ValidationException::withMessages(['status' => 'CBA hanya dapat dibuat setelah RFQ dan quotation vendor tersedia.']);
+        }
+
         $data = $request->validate([
             'analysis_date' => ['required', 'date'],
             'selection_reason' => ['required', 'string'],
@@ -327,7 +326,7 @@ class AdvancedProcurementController extends Controller
             [...$data, 'selected_vendor_id' => $data['selected_vendor_id'] ?? null, 'cba_number' => $this->nextCbaNumber(), 'status' => 'draft', 'created_by' => $request->user()->id],
         );
 
-        return response()->json(['success' => true, 'message' => 'CBA berhasil dibuat dari PR. RFQ dapat diproses paralel.', 'data' => $this->formatCba($cba->load('purchaseRequest'))], Response::HTTP_CREATED);
+        return response()->json(['success' => true, 'message' => 'CBA berhasil dibuat setelah proses RFQ dan quotation selesai.', 'data' => $this->formatCba($cba->load('purchaseRequest'))], Response::HTTP_CREATED);
     }
 
     public function submitCba(Request $request, ComparativeBidAnalysis $cba, ApprovalWorkflowService $workflow): JsonResponse

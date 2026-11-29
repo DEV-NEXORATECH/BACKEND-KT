@@ -12,6 +12,13 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
+/**
+ * @property int $id
+ * @property int $fiscal_year_id
+ * @property int $purchase_request_id
+ * @property string $status
+ * @property string $rfq_number
+ */
 class Rfq extends Model
 {
     use SoftDeletes, AuditTrailTrait, FiscalYearScopedTrait;

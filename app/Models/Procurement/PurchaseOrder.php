@@ -11,6 +11,13 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
+/**
+ * @property int $id
+ * @property string $status
+ * @property string $po_number
+ * @property int|null $vendor_id
+ * @property int|null $purchase_request_id
+ */
 class PurchaseOrder extends Model
 {
     use SoftDeletes, AuditTrailTrait, FiscalYearScopedTrait;

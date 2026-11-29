@@ -8,6 +8,14 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
+/**
+ * @property int $id
+ * @property int|null $rfq_id
+ * @property int|null $purchase_request_id
+ * @property string $status
+ * @property int|null $selected_vendor_id
+ * @property int|null $selected_quotation_id
+ */
 class ComparativeBidAnalysis extends Model
 {
     use SoftDeletes, AuditTrailTrait;

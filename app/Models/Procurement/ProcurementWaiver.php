@@ -12,6 +12,13 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
+/**
+ * @property int $id
+ * @property int|null $purchase_request_id
+ * @property string $status
+ * @property string $justification
+ * @property float|string $total_amount
+ */
 class ProcurementWaiver extends Model
 {
     use SoftDeletes, AuditTrailTrait, FiscalYearScopedTrait;

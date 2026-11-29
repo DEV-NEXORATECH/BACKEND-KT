@@ -15,6 +15,49 @@ class PurchaseRequestWorkflowTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_pr_auto_submits_then_creates_and_approves_direct_po(): void
+    {
+        [$user, $budgetLine] = $this->fixture([
+            'procurement.pr.create',
+            'procurement.pr.approve',
+            'procurement.po.create',
+            'procurement.po.approve',
+        ]);
+
+        $pr = $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/procurement/purchase-requests', [
+                'request_date' => '2026-09-20',
+                'lines' => [[
+                    'budget_line_id' => $budgetLine->id,
+                    'item_description' => 'Office supplies',
+                    'item_type' => 'goods',
+                    'quantity' => 1,
+                    'unit_price' => 250,
+                ]],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'submitted')
+            ->json('data');
+
+        $this->postJson("/api/v1/procurement/purchase-requests/{$pr['id']}/approve")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'approved');
+
+        $po = $this->postJson("/api/v1/procurement/purchase-requests/{$pr['id']}/purchase-orders", [
+            'po_number' => 'PO-E2E-001',
+            'po_date' => '2026-09-20',
+            'supplier_company_name' => 'Test Supplier',
+            'terms' => 'Net 30',
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'submitted')
+            ->json('data');
+
+        $this->postJson("/api/v1/procurement/purchase-orders/{$po['id']}/approve")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'approved');
+    }
+
     public function test_approved_purchase_request_creates_budget_commitment(): void
     {
         [$user, $budgetLine] = $this->fixture([
@@ -50,12 +93,13 @@ class PurchaseRequestWorkflowTest extends TestCase
                     'source_of_fund' => 'Program Donor',
                     'unit' => 'package',
                     'currency' => 'IDR',
+                    'item_type' => 'goods',
                     'quantity' => 2,
                     'unit_price' => 100,
                 ]],
             ])
             ->assertCreated()
-            ->assertJsonPath('data.status', 'draft')
+            ->assertJsonPath('data.status', 'submitted')
             ->assertJsonPath('data.requester_email', 'rika.andini@kaoemtelapak.org')
             ->assertJsonPath('data.delivery_method', 'hand_carry')
             ->assertJsonPath('data.lines.0.account_code', '5100')
@@ -68,10 +112,6 @@ class PurchaseRequestWorkflowTest extends TestCase
         $this->get("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/pdf")
             ->assertOk()
             ->assertDownload();
-
-        $this->postJson("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/submit")
-            ->assertOk()
-            ->assertJsonPath('data.status', 'submitted');
 
         $this->postJson("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/approve")
             ->assertOk()
@@ -100,15 +140,13 @@ class PurchaseRequestWorkflowTest extends TestCase
                 'lines' => [[
                     'budget_line_id' => $budgetLine->id,
                     'item_description' => 'Large equipment',
+                    'item_type' => 'goods',
                     'quantity' => 2,
                     'unit_price' => 100,
                 ]],
             ])
             ->assertCreated()
             ->json('data.id');
-
-        $this->postJson("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/submit")
-            ->assertOk();
 
         $this->postJson("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/approve")
             ->assertUnprocessable();
@@ -166,6 +204,7 @@ class PurchaseRequestWorkflowTest extends TestCase
                 'lines' => [[
                     'budget_line_id' => $budgetLine->id,
                     'item_description' => 'ATK dan supplies',
+                    'item_type' => 'goods',
                     'quantity' => 1,
                     'unit_price' => 50000,
                 ]],
@@ -176,20 +215,19 @@ class PurchaseRequestWorkflowTest extends TestCase
         $this->assertNull($response->json('data.vendor_id'), 'Requester PR cannot set vendor_id upon PR creation.');
 
         // 2. Requester tries to update PR and supply vendor_id -> backend must retain null
-        $updateResponse = $this->actingAs($requester, 'sanctum')
+        $this->actingAs($requester, 'sanctum')
             ->putJson("/api/v1/procurement/purchase-requests/{$prId}", [
                 'request_date' => '2026-09-21',
                 'vendor_id' => $vendor->id,
                 'lines' => [[
                     'budget_line_id' => $budgetLine->id,
                     'item_description' => 'ATK dan supplies updated',
+                    'item_type' => 'goods',
                     'quantity' => 2,
                     'unit_price' => 50000,
                 ]],
             ])
-            ->assertOk();
-
-        $this->assertNull($updateResponse->json('data.vendor_id'), 'Requester PR cannot modify vendor_id upon PR update.');
+            ->assertForbidden();
     }
 
     public function test_procurement_staff_can_assign_and_change_vendor_in_pr(): void
@@ -220,6 +258,7 @@ class PurchaseRequestWorkflowTest extends TestCase
                 'lines' => [[
                     'budget_line_id' => $budgetLine->id,
                     'item_description' => 'Hardware Server',
+                    'item_type' => 'goods',
                     'quantity' => 1,
                     'unit_price' => 10000000,
                 ]],
@@ -237,6 +276,7 @@ class PurchaseRequestWorkflowTest extends TestCase
                 'lines' => [[
                     'budget_line_id' => $budgetLine->id,
                     'item_description' => 'Hardware Server',
+                    'item_type' => 'goods',
                     'quantity' => 1,
                     'unit_price' => 10000000,
                 ]],

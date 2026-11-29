@@ -9,6 +9,12 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
+/**
+ * @property int $id
+ * @property string $status
+ * @property string $grn_number
+ * @property int $purchase_order_id
+ */
 class GoodsReceipt extends Model
 {
     use SoftDeletes, AuditTrailTrait, FiscalYearScopedTrait;

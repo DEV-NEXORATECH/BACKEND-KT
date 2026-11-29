@@ -15,6 +15,14 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
+/**
+ * @property int $id
+ * @property string $status
+ * @property string|null $procurement_route
+ * @property float|string $total_amount
+ * @property int|null $requester_id
+ * @property int|null $vendor_id
+ */
 class PurchaseRequest extends Model
 {
     use HasFactory, SoftDeletes, FilterableSearchableTrait, AuditTrailTrait, FiscalYearScopedTrait;

@@ -527,7 +527,7 @@ class PurchaseRequestController extends Controller
             'procurement.grn.create',
             'procurement.invoice.create',
             'procurement.invoice.match',
-        ]) || $user->hasRole(['super-admin', 'procurement-officer', 'procurement-manager', 'finance-manager']);
+        ]) || in_array($user->role?->slug, ['super-admin', 'procurement-officer', 'procurement-manager', 'finance-manager'], true);
     }
 
     private function canAccessAll(Request $request): bool
