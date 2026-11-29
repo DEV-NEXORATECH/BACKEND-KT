@@ -362,7 +362,7 @@ class PurchaseRequestController extends Controller
 
         $purchaseRequest = DB::transaction(function () use ($purchaseRequest) {
             $purchaseRequest->update([
-                'status' => 'rejected',
+                'status' => 'draft',
                 'rejected_by' => request()->user()->id,
                 'rejected_at' => now(),
                 'decision_notes' => request('notes'),
@@ -374,7 +374,7 @@ class PurchaseRequestController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Purchase request berhasil direject.',
+            'message' => 'Purchase request dikembalikan ke requester untuk diperbaiki.',
             'data' => $this->format($purchaseRequest),
         ]);
     }
@@ -433,6 +433,7 @@ class PurchaseRequestController extends Controller
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.budget_line_id' => ['required', 'integer', 'exists:budget_lines,id'],
             'lines.*.procurement_item_id' => ['nullable', 'integer', 'exists:procurement_items,id'],
+            'lines.*.item_type' => ['required', 'in:goods,service,hotel'],
             'lines.*.item_description' => ['nullable', 'string', 'max:255'],
             'lines.*.account_code' => ['nullable', 'string', 'max:50'],
             'lines.*.budget_code' => ['nullable', 'string', 'max:100'],
@@ -661,6 +662,7 @@ class PurchaseRequestController extends Controller
             ] : null,
             'justification' => $purchaseRequest->justification,
             'status' => $purchaseRequest->status,
+            'procurement_route' => $purchaseRequest->procurement_route,
             'rfqs' => $purchaseRequest->rfqs->map(fn ($rfq) => [
                 'id' => $rfq->id,
                 'quotation_count' => $rfq->quotations->count(),
@@ -692,7 +694,7 @@ class PurchaseRequestController extends Controller
                 'procurement_item_id' => $line->procurement_item_id,
                 'procurement_item_code' => $line->procurementItem?->code,
                 'procurement_item_name' => $line->procurementItem?->name,
-                'item_type' => $line->procurementItem?->item_type,
+                'item_type' => $line->item_type ?: $line->procurementItem?->item_type ?: 'goods',
                 'unit_of_measure' => $line->procurementItem?->unitOfMeasure?->name,
                 'item_description' => $line->item_description,
                 'account_code' => $line->account_code ?: $line->budgetLine?->glAccount?->code,

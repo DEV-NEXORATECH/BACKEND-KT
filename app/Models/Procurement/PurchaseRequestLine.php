@@ -15,6 +15,7 @@ class PurchaseRequestLine extends Model
         'purchase_request_id',
         'budget_line_id',
         'procurement_item_id',
+        'item_type',
         'item_description',
         'account_code',
         'budget_code',

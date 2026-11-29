@@ -82,6 +82,9 @@ class AdvancedProcurementController extends Controller
         if ($purchaseRequest->status !== 'approved') {
             throw ValidationException::withMessages(['status' => 'RFQ hanya dapat dibuat dari PR approved.']);
         }
+        if ($purchaseRequest->procurement_route && $purchaseRequest->procurement_route !== 'rfq') {
+            throw ValidationException::withMessages(['procurement_route' => 'PR ini sudah menggunakan jalur procurement lain.']);
+        }
 
         $data = $request->validate([
             'rfq_date' => ['required', 'date'],
@@ -120,6 +123,7 @@ class AdvancedProcurementController extends Controller
         }
 
         $rfq = DB::transaction(function () use ($purchaseRequest, $data) {
+            $purchaseRequest->update(['procurement_route' => 'rfq']);
             $rfq = Rfq::create([
                 'purchase_request_id' => $purchaseRequest->id,
                 'rfq_number' => $this->nextRfqNumber(),

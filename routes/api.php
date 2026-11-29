@@ -119,6 +119,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/users/roles', [UserSecurityController::class, 'roles'])->middleware('permission:user.manage');
     Route::post('/users', [UserSecurityController::class, 'store'])->middleware('permission:user.manage');
     Route::put('/users/{user}/classification', [UserSecurityController::class, 'updateClassification'])->middleware('permission:user.manage');
+    Route::post('/users/{user}/profile', [UserSecurityController::class, 'updateProfile'])->middleware('permission:user.manage');
     Route::get('/me/sessions', [UserSecurityController::class, 'sessions']);
     Route::delete('/me/sessions/{tokenId}', [UserSecurityController::class, 'revokeSession']);
     Route::get('/users/{user}/sessions', [UserSecurityController::class, 'sessions'])->middleware('permission:user.manage');

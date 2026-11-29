@@ -145,6 +145,17 @@ class ProcurementWaiverController extends Controller
 
         $data['created_by'] = $request->user()?->id;
 
+        if ($data['purchase_request_id']) {
+            $purchaseRequest = PurchaseRequest::findOrFail($data['purchase_request_id']);
+            if ($purchaseRequest->status !== 'approved') {
+                throw ValidationException::withMessages(['purchase_request_id' => 'Waiver hanya dapat dibuat dari PR approved.']);
+            }
+            if ($purchaseRequest->procurement_route && $purchaseRequest->procurement_route !== 'waiver') {
+                throw ValidationException::withMessages(['purchase_request_id' => 'PR ini sudah menggunakan jalur procurement lain.']);
+            }
+            $purchaseRequest->update(['procurement_route' => 'waiver']);
+        }
+
         $waiver = ProcurementWaiver::create($data);
         $result = $waiver->load($this->with)->toArray();
         $result['amount'] = (float) $waiver->total_amount;

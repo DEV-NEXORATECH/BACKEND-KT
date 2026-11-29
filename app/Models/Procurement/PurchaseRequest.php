@@ -43,6 +43,7 @@ class PurchaseRequest extends Model
         'vendor_id',
         'justification',
         'status',
+        'procurement_route',
         'submitted_by',
         'submitted_at',
         'approved_by',

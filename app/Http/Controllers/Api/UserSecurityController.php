@@ -9,6 +9,7 @@ use App\Models\Role;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\PersonalAccessToken;
 
@@ -85,7 +86,37 @@ class UserSecurityController extends Controller
             'contract_reference' => $user->contract_reference,
             'is_active' => $user->is_active,
             'must_change_password' => $user->must_change_password,
+            'signature_url' => $user->employee?->signature_path ? Storage::disk('public')->url($user->employee->signature_path) : null,
         ]), 'meta' => ['current_page' => $paginator->currentPage(), 'per_page' => $paginator->perPage(), 'total' => $paginator->total(), 'last_page' => $paginator->lastPage()]]);
+    }
+
+    public function updateProfile(Request $request, User $user): JsonResponse
+    {
+        abort_unless($request->user()->hasPermission('user.manage'), 403);
+        $data = $request->validate([
+            'role_id' => ['nullable', 'integer', 'exists:roles,id'],
+            'worker_type' => ['required', 'in:internal,external,consultant'],
+            'external_party_name' => ['nullable', 'required_if:worker_type,external', 'required_if:worker_type,consultant', 'string', 'max:180'],
+            'contract_reference' => ['nullable', 'required_if:worker_type,external', 'required_if:worker_type,consultant', 'string', 'max:120'],
+            'signature_file' => ['nullable', 'image', 'mimes:png,jpg,jpeg', 'max:2048'],
+        ]);
+        if ($data['worker_type'] === 'internal') {
+            $data['external_party_name'] = null;
+            $data['contract_reference'] = null;
+        }
+        $user->update(collect($data)->except('signature_file')->all());
+        $employee = $user->employee()->first();
+        if ($request->hasFile('signature_file') && $employee) {
+            if ($employee->signature_path) Storage::disk('public')->delete($employee->signature_path);
+            $employee->update(['signature_path' => $request->file('signature_file')->store('employee-signatures', 'public')]);
+        }
+        $user->load('role:id,name', 'employee:id,email,signature_path');
+        return response()->json(['success' => true, 'message' => 'Profil pengguna berhasil diperbarui.', 'data' => [
+            'id' => $user->id, 'role_id' => $user->role_id, 'role' => $user->role?->name,
+            'worker_type' => $user->worker_type, 'external_party_name' => $user->external_party_name,
+            'contract_reference' => $user->contract_reference,
+            'signature_url' => $user->employee?->signature_path ? Storage::disk('public')->url($user->employee->signature_path) : null,
+        ]]);
     }
 
     public function updateClassification(Request $request, User $user): JsonResponse

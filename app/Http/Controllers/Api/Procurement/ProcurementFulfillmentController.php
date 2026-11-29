@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Procurement\GoodsReceipt;
 use App\Models\Procurement\PurchaseOrder;
 use App\Models\Procurement\PurchaseRequest;
+use App\Models\Procurement\ProcurementWaiver;
 use App\Models\Procurement\SupplierInvoice;
 use App\Models\Finance\Payment;
 use App\Models\Procurement\PoAmendment;
@@ -313,7 +314,7 @@ class ProcurementFulfillmentController extends Controller
         return response()->json(['success' => true, 'message' => 'PO berhasil dibatalkan.', 'data' => $this->formatPo($purchaseOrder->fresh(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']))]);
     }
 
-    public function createPoFromPr(PurchaseRequest $purchaseRequest, Request $request): JsonResponse
+    public function createPoFromPr(PurchaseRequest $purchaseRequest, Request $request, ApprovalWorkflowService $workflow): JsonResponse
     {
         if ($purchaseRequest->status !== 'approved') {
             throw ValidationException::withMessages(['status' => 'PO hanya dapat dibuat dari PR approved.']);
@@ -321,6 +322,19 @@ class ProcurementFulfillmentController extends Controller
 
         if ((float) $purchaseRequest->total_amount > 10000000) {
             throw ValidationException::withMessages(['status' => 'PR di atas Rp10.000.000 wajib melalui RFQ, quotation, dan CBA sebelum PO/Contract.']);
+        }
+        $waiverApproved = ProcurementWaiver::query()
+            ->where('purchase_request_id', $purchaseRequest->id)
+            ->whereIn('status', ['approved', 'completed'])
+            ->exists();
+        if ($purchaseRequest->procurement_route === 'waiver' && ! $waiverApproved) {
+            throw ValidationException::withMessages(['procurement_route' => 'Waiver harus disetujui sebelum PO dibuat.']);
+        }
+        if ($purchaseRequest->procurement_route && ! in_array($purchaseRequest->procurement_route, ['direct_po', 'waiver'], true)) {
+            throw ValidationException::withMessages(['procurement_route' => 'PR ini belum menyelesaikan jalur procurement yang dipilih.']);
+        }
+        if (! $purchaseRequest->procurement_route) {
+            $purchaseRequest->update(['procurement_route' => 'direct_po']);
         }
 
         $existingPo = $purchaseRequest->purchaseOrders()
@@ -411,7 +425,10 @@ class ProcurementFulfillmentController extends Controller
             return $po->load(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']);
         });
 
-        return response()->json(['success' => true, 'message' => 'PO berhasil dibuat dari PR.', 'data' => $this->formatPo($po)], Response::HTTP_CREATED);
+        $workflow->start('po', $po, (float) $po->total_amount, $po->created_by);
+        $po->update(['status' => 'submitted']);
+
+        return response()->json(['success' => true, 'message' => 'PO berhasil dibuat dan diajukan ke Approval Matrix.', 'data' => $this->formatPo($po->fresh(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']))], Response::HTTP_CREATED);
     }
 
     public function submitPo(Request $request, PurchaseOrder $purchaseOrder, ApprovalWorkflowService $workflow): JsonResponse
@@ -426,8 +443,8 @@ class ProcurementFulfillmentController extends Controller
 
     public function approvePo(Request $request, PurchaseOrder $purchaseOrder, ApprovalWorkflowService $workflow): JsonResponse
     {
-        if ($purchaseOrder->status !== 'draft') {
-            throw ValidationException::withMessages(['status' => 'Hanya PO draft yang dapat diapprove.']);
+        if (! in_array($purchaseOrder->status, ['draft', 'submitted'], true)) {
+            throw ValidationException::withMessages(['status' => 'PO hanya dapat diapprove saat menunggu approval.']);
         }
 
         // Older POs may have been created before the approval workflow was
@@ -706,6 +723,8 @@ class ProcurementFulfillmentController extends Controller
             'po_number' => $po->po_number,
             'purchase_request_id' => $po->purchase_request_id,
             'pr_number' => $po->purchaseRequest?->pr_number,
+            'requester_name' => $po->purchaseRequest?->requester_name,
+            'requester_email' => $po->purchaseRequest?->requester_email,
             'project_id' => $po->purchaseRequest?->project_id,
             'project_name' => $po->purchaseRequest?->project?->name,
             'relation_no' => $po->purchaseRequest?->project?->relation_no,
