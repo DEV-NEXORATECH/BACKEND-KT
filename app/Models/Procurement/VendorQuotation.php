@@ -10,7 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class VendorQuotation extends Model
 {
     use SoftDeletes;
-    protected $fillable = ['rfq_id', 'vendor_id', 'quotation_number', 'quotation_date', 'total_amount', 'currency_code', 'terms', 'delivery_terms', 'technical_score', 'financial_score', 'total_score', 'status', 'notes', 'created_by'];
+    protected $fillable = ['rfq_id', 'vendor_id', 'quotation_number', 'quotation_date', 'total_amount', 'currency_code', 'terms', 'delivery_terms', 'technical_score', 'financial_score', 'total_score', 'status', 'notes', 'attachment_name', 'attachment_path', 'created_by'];
 
     protected $casts = ['quotation_date' => 'date', 'total_amount' => 'decimal:2', 'technical_score' => 'decimal:2', 'financial_score' => 'decimal:2', 'total_score' => 'decimal:2'];
 

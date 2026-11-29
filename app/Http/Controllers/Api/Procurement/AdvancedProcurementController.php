@@ -178,6 +178,7 @@ class AdvancedProcurementController extends Controller
             'technical_score' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'financial_score' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'notes' => ['nullable', 'string'],
+            'quotation_document' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png,doc,docx', 'max:10240'],
         ]);
 
         if (! $rfq->vendors()->where('vendors.id', $data['vendor_id'])->exists()) {
@@ -186,6 +187,10 @@ class AdvancedProcurementController extends Controller
 
         $technical = (float) ($data['technical_score'] ?? 0);
         $financial = (float) ($data['financial_score'] ?? 0);
+        $document = $request->file('quotation_document');
+        $data['attachment_name'] = $document->getClientOriginalName();
+        $data['attachment_path'] = $document->store('procurement/quotations', 'public');
+        unset($data['quotation_document']);
         $quotation = VendorQuotation::updateOrCreate(
             ['rfq_id' => $rfq->id, 'vendor_id' => $data['vendor_id']],
             [
@@ -527,6 +532,9 @@ class AdvancedProcurementController extends Controller
             'financial_score' => $quotation->financial_score,
             'total_score' => $quotation->total_score,
             'status' => $quotation->status,
+            'attachment_name' => $quotation->attachment_name,
+            'attachment_path' => $quotation->attachment_path,
+            'has_attachment' => filled($quotation->attachment_path),
         ];
     }
 

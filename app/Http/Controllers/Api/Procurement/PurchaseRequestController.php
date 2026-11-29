@@ -39,7 +39,7 @@ class PurchaseRequestController extends Controller
         'lines.budgetLine.grantAgreement.donor:id,code,name',
         'lines.procurementItem:id,code,name,item_type,unit_of_measure_id,default_unit_price',
         'lines.procurementItem.unitOfMeasure:id,code,name',
-        'rfqs.quotations:id,rfq_id',
+        'rfqs.quotations:id,rfq_id,attachment_name,attachment_path',
         'rfqs.cba:id,rfq_id,status',
         'supplierInvoices:id,purchase_request_id,invoice_number,status,match_status,total_amount',
         'purchaseOrders:id,purchase_request_id,po_number,status,approved_at',
@@ -666,6 +666,7 @@ class PurchaseRequestController extends Controller
             'rfqs' => $purchaseRequest->rfqs->map(fn ($rfq) => [
                 'id' => $rfq->id,
                 'quotation_count' => $rfq->quotations->count(),
+                'document_count' => $rfq->quotations->whereNotNull('attachment_path')->count(),
                 'cba_id' => $rfq->cba?->id,
                 'cba_status' => $rfq->cba?->status,
             ])->values(),

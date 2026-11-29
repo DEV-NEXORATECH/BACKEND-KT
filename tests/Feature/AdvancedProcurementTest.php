@@ -11,6 +11,7 @@ use App\Models\Procurement\PurchaseRequest;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Tests\TestCase;
 
 class AdvancedProcurementTest extends TestCase
@@ -33,7 +34,7 @@ class AdvancedProcurementTest extends TestCase
 
         $rfqId = $rfqResponse->json('data.id');
 
-        $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/quotations", [
+        $this->post("/api/v1/procurement/rfqs/{$rfqId}/quotations", [
             'vendor_id' => $vendorA->id,
             'quotation_number' => 'Q-A',
             'quotation_date' => '2026-09-21',
@@ -41,9 +42,10 @@ class AdvancedProcurementTest extends TestCase
             'technical_score' => 85,
             'financial_score' => 95,
             'delivery_terms' => '7 days',
+            'quotation_document' => UploadedFile::fake()->create('quotation-a.pdf', 20, 'application/pdf'),
         ])->assertCreated()->assertJsonPath('data.total_score', '91.00');
 
-        $quotationB = $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/quotations", [
+        $quotationB = $this->post("/api/v1/procurement/rfqs/{$rfqId}/quotations", [
             'vendor_id' => $vendorB->id,
             'quotation_number' => 'Q-B',
             'quotation_date' => '2026-09-21',
@@ -51,6 +53,7 @@ class AdvancedProcurementTest extends TestCase
             'technical_score' => 95,
             'financial_score' => 90,
             'delivery_terms' => '5 days',
+            'quotation_document' => UploadedFile::fake()->create('quotation-b.pdf', 20, 'application/pdf'),
         ])->assertCreated()->json('data.id');
 
         $cbaId = $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/cba", [
