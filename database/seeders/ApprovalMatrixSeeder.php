@@ -96,11 +96,6 @@ class ApprovalMatrixSeeder extends Seeder
             'budget_reallocation' => ['denny', 'winda', 'syaifani'],
         ];
 
-        ApprovalMatrix::query()
-            ->whereIn('module', array_keys($modules))
-            ->whereNull('project_id')->whereNull('donor_id')->whereNull('department_id')
-            ->delete();
-
         // Remove duplicate actions created by older matrix seeders. One
         // document must have one action per level; otherwise the same level
         // would appear repeatedly and require approval multiple times.
@@ -122,7 +117,18 @@ class ApprovalMatrixSeeder extends Seeder
                 foreach ($levels as [$level, $minAmount, $role, $title]) {
                     $approverKey = $moduleApprovers[$module][$level - 1] ?? null;
                     $approver = $approverKey ? $approvers->get($approverKey) : null;
-                    ApprovalMatrix::create([
+                    $matrixKey = [
+                        'fiscal_year_id' => $fiscalYearId,
+                        'module' => $module,
+                        'level' => $level,
+                        'project_id' => null,
+                        'donor_id' => null,
+                        'department_id' => null,
+                    ];
+                    $matrix = ApprovalMatrix::withoutGlobalScope('fiscal_year_context')->where($matrixKey)->first()
+                        ?: ApprovalMatrix::withoutGlobalScope('fiscal_year_context')->withTrashed()->where($matrixKey)->latest('id')->first()
+                        ?: new ApprovalMatrix($matrixKey);
+                    $matrix->fill([
                         'fiscal_year_id' => $fiscalYearId,
                         'module' => $module,
                         'level' => $level,
@@ -136,6 +142,8 @@ class ApprovalMatrixSeeder extends Seeder
                         'description' => sprintf('%s level %d for amounts starting at IDR %s. The previous approval level must be completed first.', $label, $level, number_format($minAmount, 0, ',', '.')),
                         'is_active' => true,
                     ]);
+                    $matrix->save();
+                    if ($matrix->trashed()) $matrix->restore();
                 }
             }
         }
@@ -152,8 +160,6 @@ class ApprovalMatrixSeeder extends Seeder
         $budgetHolder = Role::firstOrCreate(['slug' => 'budget-holder'], ['name' => 'Budget Holder']);
         $board = Role::firstOrCreate(['slug' => 'board-director'], ['name' => 'Board of Executives']);
 
-        ApprovalMatrix::query()->where('module', 'expense')->delete();
-
         $abil = $approvers->get('abil');
         $denny = $approvers->get('denny');
         $financeOfficer = $approvers->get('winda');
@@ -168,7 +174,18 @@ class ApprovalMatrixSeeder extends Seeder
 
         foreach ($years as $fiscalYearId) {
             foreach ($rows as [$level, $min, $max, $role, $user, $title, $description]) {
-                ApprovalMatrix::create([
+                $matrixKey = [
+                    'fiscal_year_id' => $fiscalYearId,
+                    'module' => 'expense',
+                    'level' => $level,
+                    'project_id' => null,
+                    'donor_id' => null,
+                    'department_id' => null,
+                ];
+                $matrix = ApprovalMatrix::withoutGlobalScope('fiscal_year_context')->where($matrixKey)->first()
+                    ?: ApprovalMatrix::withoutGlobalScope('fiscal_year_context')->withTrashed()->where($matrixKey)->latest('id')->first()
+                    ?: new ApprovalMatrix($matrixKey);
+                $matrix->fill([
                     'fiscal_year_id' => $fiscalYearId,
                     'module' => 'expense',
                     'level' => $level,
@@ -182,6 +199,8 @@ class ApprovalMatrixSeeder extends Seeder
                     'description' => $description,
                     'is_active' => true,
                 ]);
+                $matrix->save();
+                if ($matrix->trashed()) $matrix->restore();
             }
         }
     }
