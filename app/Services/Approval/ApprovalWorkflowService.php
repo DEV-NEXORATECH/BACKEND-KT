@@ -789,7 +789,10 @@ class ApprovalWorkflowService
         if (!$entity) return false;
         if ($user->is_active === false || ($entity && $this->isRequester($entity, $user))) return false;
         $matrix = $action->approvalMatrix;
-        if ($action->approval_matrix_id && !$matrix) return false;
+        // Legacy runs may point to a soft-deleted matrix after a reseed. If
+        // the workflow action already snapshots an explicit approver, keep
+        // that assignment usable; role-only actions still require a matrix.
+        if ($action->approval_matrix_id && !$matrix && !($action->user_id || $action->employee_id)) return false;
         // Preserve the configured document scope even for explicit assignments.
         if ($entity && $matrix) {
             foreach (['project_id', 'donor_id', 'department_id'] as $field) {
