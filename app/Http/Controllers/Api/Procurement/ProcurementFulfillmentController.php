@@ -169,7 +169,23 @@ class ProcurementFulfillmentController extends Controller
 
     public function supplierInvoices(Request $request): JsonResponse
     {
-        $query = SupplierInvoice::with(['purchaseOrder:id,po_number', 'vendor:id,code,name']);
+        $query = SupplierInvoice::with([
+            'purchaseOrder:id,purchase_request_id,po_number',
+            'purchaseOrder.purchaseRequest:id,pr_number,project_id,donor_name',
+            'purchaseOrder.purchaseRequest.project:id,code,name,grant_agreement_id',
+            'purchaseOrder.purchaseRequest.project.grantAgreement:id,grant_no,agreement_name,donor_id',
+            'purchaseOrder.purchaseRequest.project.grantAgreement.donor:id,code,name',
+            'purchaseRequest:id,pr_number,project_id,donor_name',
+            'purchaseRequest.project:id,code,name,grant_agreement_id',
+            'purchaseRequest.project.grantAgreement:id,grant_no,agreement_name,donor_id',
+            'purchaseRequest.project.grantAgreement.donor:id,code,name',
+            'purchaseRequest.lines:id,purchase_request_id,budget_line_id,source_of_fund,currency',
+            'purchaseRequest.lines.budgetLine:id,line_code,grant_agreement_id,currency_id',
+            'purchaseRequest.lines.budgetLine.currency:id,code,name',
+            'purchaseRequest.lines.budgetLine.grantAgreement:id,grant_no,agreement_name,donor_id',
+            'purchaseRequest.lines.budgetLine.grantAgreement.donor:id,code,name',
+            'vendor:id,code,name',
+        ]);
         app(DataScopeService::class)->applyRelatedProjectScope($query, $request->user(), 'created_by', 'purchaseOrder.purchaseRequest');
         $query->when($request->filled('search'), function ($q) use ($request) {
             $search = '%'.trim((string) $request->input('search')).'%';
@@ -183,7 +199,29 @@ class ProcurementFulfillmentController extends Controller
         $rows = $query->orderBy($sort === 'oldest' ? 'invoice_date' : 'id', $sort === 'oldest' ? 'asc' : 'desc')
             ->when($request->has('page') || $request->has('per_page'), fn ($q) => $q->paginate(min(100, max(1, (int) $request->query('per_page', 10)))), fn ($q) => $q->get());
         $items = $rows instanceof \Illuminate\Pagination\LengthAwarePaginator ? $rows->items() : $rows;
-        return response()->json(['success' => true, 'data' => collect($items)->map(fn ($invoice) => ['id' => $invoice->id, 'invoice_number' => $invoice->invoice_number, 'invoice_date' => $invoice->invoice_date?->toDateString(), 'purchase_order' => $invoice->purchaseOrder?->po_number, 'vendor' => $invoice->vendor?->name, 'match_status' => $invoice->match_status, 'status' => $invoice->status, 'total_amount' => $invoice->total_amount]), 'meta' => $rows instanceof \Illuminate\Pagination\LengthAwarePaginator ? ['current_page' => $rows->currentPage(), 'last_page' => $rows->lastPage(), 'per_page' => $rows->perPage(), 'total' => $rows->total()] : null]);
+        return response()->json(['success' => true, 'data' => collect($items)->map(function ($invoice) {
+            $purchaseRequest = $invoice->purchaseRequest ?: $invoice->purchaseOrder?->purchaseRequest;
+            $line = $purchaseRequest?->lines?->first();
+            $grant = $line?->budgetLine?->grantAgreement ?: $purchaseRequest?->project?->grantAgreement;
+            $fundGrant = $line?->source_of_fund
+                ?: $grant?->donor?->name
+                ?: $grant?->agreement_name
+                ?: $purchaseRequest?->donor_name
+                ?: $purchaseRequest?->project?->name;
+
+            return [
+                'id' => $invoice->id,
+                'invoice_number' => $invoice->invoice_number,
+                'invoice_date' => $invoice->invoice_date?->toDateString(),
+                'purchase_order' => $invoice->purchaseOrder?->po_number,
+                'vendor' => $invoice->vendor?->name,
+                'fund_grant' => $fundGrant,
+                'currency_code' => strtoupper((string) ($invoice->currency_code ?: $line?->currency ?: $line?->budgetLine?->currency?->code ?: 'IDR')),
+                'match_status' => $invoice->match_status,
+                'status' => $invoice->status,
+                'total_amount' => $invoice->total_amount,
+            ];
+        }), 'meta' => $rows instanceof \Illuminate\Pagination\LengthAwarePaginator ? ['current_page' => $rows->currentPage(), 'last_page' => $rows->lastPage(), 'per_page' => $rows->perPage(), 'total' => $rows->total()] : null]);
     }
 
     public function showSupplierInvoice(Request $request, SupplierInvoice $supplierInvoice): JsonResponse
@@ -878,6 +916,26 @@ class ProcurementFulfillmentController extends Controller
 
     private function formatInvoice(SupplierInvoice $invoice): array
     {
+        $invoice->load([
+            'purchaseOrder:id,purchase_request_id,po_number',
+            'purchaseOrder.purchaseRequest:id,pr_number,project_id,donor_name',
+            'purchaseOrder.purchaseRequest.project:id,code,name,grant_agreement_id',
+            'purchaseOrder.purchaseRequest.project.grantAgreement:id,grant_no,agreement_name,donor_id',
+            'purchaseOrder.purchaseRequest.project.grantAgreement.donor:id,code,name',
+            'purchaseRequest:id,pr_number,project_id,donor_name',
+            'purchaseRequest.project:id,code,name,grant_agreement_id',
+            'purchaseRequest.project.grantAgreement:id,grant_no,agreement_name,donor_id',
+            'purchaseRequest.project.grantAgreement.donor:id,code,name',
+            'purchaseRequest.lines:id,purchase_request_id,budget_line_id,source_of_fund,currency',
+            'purchaseRequest.lines.budgetLine:id,line_code,grant_agreement_id,currency_id',
+            'purchaseRequest.lines.budgetLine.currency:id,code,name',
+            'purchaseRequest.lines.budgetLine.grantAgreement:id,grant_no,agreement_name,donor_id',
+            'purchaseRequest.lines.budgetLine.grantAgreement.donor:id,code,name',
+        ]);
+        $purchaseRequest = $invoice->purchaseRequest ?: $invoice->purchaseOrder?->purchaseRequest;
+        $line = $purchaseRequest?->lines?->first();
+        $grant = $line?->budgetLine?->grantAgreement ?: $purchaseRequest?->project?->grantAgreement;
+
         return [
             'id' => $invoice->id,
             'fiscal_year_id' => $invoice->fiscal_year_id,
@@ -886,6 +944,8 @@ class ProcurementFulfillmentController extends Controller
             'po_number' => $invoice->purchaseOrder?->po_number,
             'grn_number' => $invoice->goodsReceipt?->grn_number,
             'vendor_name' => $invoice->vendor?->name,
+            'fund_grant' => $line?->source_of_fund ?: ($grant?->donor?->name ?: ($grant?->agreement_name ?: ($purchaseRequest?->donor_name ?: $purchaseRequest?->project?->name))),
+            'currency_code' => strtoupper((string) ($invoice->currency_code ?: $line?->currency ?: $line?->budgetLine?->currency?->code ?: 'IDR')),
             'tax' => $invoice->tax ? ['id' => $invoice->tax->id, 'code' => $invoice->tax->code, 'name' => $invoice->tax->name, 'tax_type' => $invoice->tax->tax_type, 'rate_percent' => $invoice->tax->rate_percent] : null,
             'invoice_date' => $invoice->invoice_date?->toDateString(),
             'due_date' => $invoice->due_date?->toDateString(),
