@@ -511,6 +511,11 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('vendors/next-code', [VendorController::class, 'nextCode'])->middleware('permission:master-data.view');
         Route::get('budget-lines/relations', [BudgetLineController::class, 'relations'])->middleware('permission:master-data.view');
 
+        // Procurement PR forms need to read budget lines. Budget owners have
+        // budget.view but should not need full master-data access just to load
+        // selectable budget lines.
+        Route::get('budget-lines', [BudgetLineController::class, 'index'])->middleware('permission:budget.view');
+
         foreach ($masterResources as $uri => $controller) {
             Route::get("{$uri}/template", [$controller, 'template'])->middleware('permission:master-data.view');
             Route::get("{$uri}/export", [$controller, 'export'])->middleware('permission:master-data.export');
