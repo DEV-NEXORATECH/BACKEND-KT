@@ -213,6 +213,9 @@ class ProcurementFulfillmentController extends Controller
                 'id' => $invoice->id,
                 'invoice_number' => $invoice->invoice_number,
                 'invoice_date' => $invoice->invoice_date?->toDateString(),
+                'purchase_request_id' => $invoice->purchase_request_id,
+                'purchase_order_id' => $invoice->purchase_order_id,
+                'goods_receipt_id' => $invoice->goods_receipt_id,
                 'purchase_order' => $invoice->purchaseOrder?->po_number,
                 'vendor' => $invoice->vendor?->name,
                 'fund_grant' => $fundGrant,
@@ -220,6 +223,7 @@ class ProcurementFulfillmentController extends Controller
                 'match_status' => $invoice->match_status,
                 'status' => $invoice->status,
                 'total_amount' => $invoice->total_amount,
+                'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
             ];
         }), 'meta' => $rows instanceof \Illuminate\Pagination\LengthAwarePaginator ? ['current_page' => $rows->currentPage(), 'last_page' => $rows->lastPage(), 'per_page' => $rows->perPage(), 'total' => $rows->total()] : null]);
     }
