@@ -24,7 +24,7 @@ class AdvancedProcurementController extends Controller
         return match (true) {
             $amount <= 2000000 => ['process' => 'direct_po', 'min_quotes' => 0, 'requires_cba' => false],
             $amount <= 10000000 => ['process' => 'rfq', 'min_quotes' => 1, 'requires_cba' => false],
-            $amount <= 50000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => true],
+            $amount <= 50000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => false],
             $amount <= 150000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => true],
             $amount <= 250000000 => ['process' => 'limited_tender', 'min_quotes' => 5, 'requires_cba' => true],
             default => ['process' => 'open_tender', 'min_quotes' => 5, 'requires_cba' => true, 'tender_committee_size' => 5],
@@ -444,7 +444,7 @@ class AdvancedProcurementController extends Controller
         }
         $data = $request->validate([
             'selected_quotation_id' => ['required', 'integer', 'exists:vendor_quotations,id'],
-            'justification_of_decision' => ['required', 'string', 'max:2000'],
+            'justification_of_decision' => [$amount > 10000000 ? 'required' : 'nullable', 'string', 'max:2000'],
             'po_date' => ['required', 'date'],
             'contract_number' => ['nullable', 'string', 'max:80'],
             'contract_date' => ['nullable', 'date'],
@@ -461,7 +461,7 @@ class AdvancedProcurementController extends Controller
                 'contract_number' => $data['contract_number'] ?? null,
                 'po_date' => $data['po_date'],
                 'contract_date' => $data['contract_date'] ?? null,
-                'terms' => trim(($data['terms'] ?? '')."\nJustification of decision: ".$data['justification_of_decision']),
+                'terms' => trim(($data['terms'] ?? '').(($data['justification_of_decision'] ?? null) ? "\nJustification of decision: ".$data['justification_of_decision'] : '')),
                 'status' => 'draft',
                 'created_by' => request()->user()->id,
             ]);

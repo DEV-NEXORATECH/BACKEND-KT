@@ -602,8 +602,8 @@ class ProcurementFulfillmentController extends Controller
         if ((float) $purchaseRequest->total_amount > 2000000) {
             throw ValidationException::withMessages(['total_amount' => 'Jalur direct hanya untuk nilai sampai Rp2.000.000.']);
         }
-        if ($purchaseRequest->procurement_route !== 'direct_receipt') {
-            throw ValidationException::withMessages(['procurement_route' => 'PR baru menggunakan Direct PO; direct invoice hanya tersedia untuk transaksi legacy yang sudah ber-route direct_receipt.']);
+        if ($purchaseRequest->procurement_route && $purchaseRequest->procurement_route !== 'direct_receipt') {
+            throw ValidationException::withMessages(['procurement_route' => 'PR ini sudah menggunakan jalur procurement lain.']);
         }
 
         $data = $request->validate([
@@ -617,6 +617,7 @@ class ProcurementFulfillmentController extends Controller
         ]);
 
         $invoice = DB::transaction(function () use ($purchaseRequest, $request, $data) {
+            $purchaseRequest->update(['procurement_route' => 'direct_receipt']);
             $invoice = SupplierInvoice::create([
                 'purchase_request_id' => $purchaseRequest->id,
                 'vendor_id' => $purchaseRequest->vendor_id,

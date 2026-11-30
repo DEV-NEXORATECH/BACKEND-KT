@@ -637,20 +637,23 @@ class PurchaseRequestController extends Controller
 
         $fulfillment = $types->contains(fn ($type) => in_array($type, ['service', 'hotel'], true)) ? 'SCN' : 'GRN';
         if ($total <= 2000000) {
-            $route = 'direct_po';
-            $requirement = 'Tidak perlu quotation';
+            $route = 'direct_receipt';
+            $requirement = 'Receipt/Invoice · Cash / EBT';
         } elseif ($total <= 10000000) {
-            $route = 'rfq_one_quotation';
-            $requirement = 'Upload 1 quotation vendor';
+            $route = 'direct_single_quote';
+            $requirement = 'Purchase Request · Single Quote · PO/Contract · Receipt/Invoice · GRN/SCN';
+        } elseif ($total <= 50000000) {
+            $route = 'limited_tender_three_quotations';
+            $requirement = 'Purchase Request · Minimum 3 Vendor Quotations · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
         } elseif ($total <= 150000000) {
             $route = 'rfq_three_quotations_cba';
-            $requirement = 'Upload minimal 3 quotation vendor';
+            $requirement = 'Purchase Request · Minimum 3 Vendor Quotations · CBA · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
         } elseif ($total <= 250000000) {
             $route = 'rfq_five_quotations_cba';
-            $requirement = 'Upload minimal 5 quotation vendor';
+            $requirement = 'Purchase Request · Minimum 5 Vendor Quotations · CBA · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
         } else {
             $route = 'open_tender_cba';
-            $requirement = 'Upload minimal 5 quotation + 5 anggota komite';
+            $requirement = 'Open Tender · 5 Tender Committee · Minimum 5 Vendor Quotations · CBA · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
         }
 
         return [
@@ -665,6 +668,16 @@ class PurchaseRequestController extends Controller
 
     private function procurementRouteLabel(PurchaseRequest $purchaseRequest, array $checklist): string
     {
+        if ($checklist['route'] === 'direct_receipt' && ! $purchaseRequest->procurement_route) {
+            return 'Direct · Receipt/Invoice · Cash/EBT';
+        }
+        if ($checklist['route'] === 'direct_single_quote') {
+            return 'Direct · 1 Quotation · PO/Contract';
+        }
+        if ($checklist['route'] === 'limited_tender_three_quotations') {
+            return 'Limited Tender · 3 Quotations · PO/Contract';
+        }
+
         return match ($purchaseRequest->procurement_route) {
             'waiver' => 'Waiver · Justification · Approval Pengurus',
             'rfq' => match ($checklist['route']) {
