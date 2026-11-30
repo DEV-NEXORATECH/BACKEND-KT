@@ -9,12 +9,18 @@ use App\Models\Procurement\PurchaseRequest;
 use App\Models\Procurement\ProcurementWaiver;
 use App\Models\Procurement\SupplierInvoice;
 use App\Models\Finance\Payment;
+use App\Models\Finance\BankTransaction;
+use App\Models\Accounting\Journal;
+use App\Models\Master\BankAccount;
+use App\Models\Master\ChartOfAccount;
 use App\Models\Procurement\PoAmendment;
 use App\Models\Procurement\VendorEvaluation;
 use App\Models\ApprovalWorkflowRun;
 use App\Models\Master\Vendor;
 use App\Services\Rbac\DataScopeService;
 use App\Services\Approval\ApprovalWorkflowService;
+use App\Services\Accounting\AccountingPeriodService;
+use App\Services\Budget\BudgetMonitoringService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -365,6 +371,11 @@ class ProcurementFulfillmentController extends Controller
 
         $amount = (float) $purchaseRequest->total_amount;
         $route = $purchaseRequest->procurement_route;
+        if ($amount <= 2000000) {
+            throw ValidationException::withMessages([
+                'procurement_route' => 'AUTO-01 sampai Rp2.000.000 wajib menggunakan Direct Receipt/Invoice (Cash/EBT), bukan PO.',
+            ]);
+        }
         $waiverApproved = ProcurementWaiver::query()
             ->where('purchase_request_id', $purchaseRequest->id)
             ->whereIn('status', ['approved', 'completed'])
@@ -649,6 +660,11 @@ class ProcurementFulfillmentController extends Controller
         if ($purchaseRequest->procurement_route && $purchaseRequest->procurement_route !== 'direct_receipt') {
             throw ValidationException::withMessages(['procurement_route' => 'PR ini sudah menggunakan jalur procurement lain.']);
         }
+        if ($purchaseRequest->purchaseOrders()->where('status', '!=', 'cancelled')->exists()) {
+            throw ValidationException::withMessages([
+                'procurement_route' => 'PR ini sudah memiliki PO. Untuk AUTO-01, batalkan PO yang belum diproses lalu gunakan Direct Receipt/Invoice.',
+            ]);
+        }
 
         $data = $request->validate([
             'invoice_number' => ['required', 'string', 'max:80', 'unique:supplier_invoices,invoice_number'],
@@ -660,8 +676,26 @@ class ProcurementFulfillmentController extends Controller
             'payment_method_id' => ['nullable', 'integer', 'exists:payment_methods,id'],
         ]);
 
-        $invoice = DB::transaction(function () use ($purchaseRequest, $request, $data) {
+        app(AccountingPeriodService::class)->ensureOpen($data['invoice_date'], 'invoice_date');
+
+        $purchaseRequest->load(['project.grantAgreement', 'lines.budgetLine.glAccount']);
+        $bank = BankAccount::withoutGlobalScope('fiscal_year_context')->findOrFail($data['bank_account_id']);
+        $bankGlAccountId = $bank->resolveGlAccountId($purchaseRequest->project_id, $data['invoice_date'], $purchaseRequest->fiscal_year_id);
+        if (! $bankGlAccountId) {
+            throw ValidationException::withMessages(['bank_account_id' => 'Bank account belum memiliki GL account.']);
+        }
+
+        $fallbackExpenseAccount = ChartOfAccount::query()
+            ->where('account_type', 'expense')
+            ->where('is_header', false)
+            ->first();
+        if (! $fallbackExpenseAccount && $purchaseRequest->lines->isEmpty()) {
+            throw ValidationException::withMessages(['account' => 'COA expense belum tersedia untuk Direct Receipt/Invoice.']);
+        }
+
+        $invoice = DB::transaction(function () use ($purchaseRequest, $request, $data, $bank, $bankGlAccountId, $fallbackExpenseAccount) {
             $purchaseRequest->update(['procurement_route' => 'direct_receipt']);
+            $totalAmount = round((float) $purchaseRequest->total_amount, 2);
             $invoice = SupplierInvoice::create([
                 'purchase_request_id' => $purchaseRequest->id,
                 'vendor_id' => $purchaseRequest->vendor_id,
@@ -669,27 +703,145 @@ class ProcurementFulfillmentController extends Controller
                 'invoice_date' => $data['invoice_date'],
                 'due_date' => $data['due_date'] ?? null,
                 'notes' => trim(($data['notes'] ?? '')."\nPayment method: ".strtoupper($data['payment_method'])),
-                'status' => 'draft',
-                'match_status' => 'unchecked',
-                'total_amount' => $purchaseRequest->total_amount,
+                'status' => 'paid',
+                'match_status' => 'not_required',
+                'total_amount' => $totalAmount,
+                'paid_amount' => $totalAmount,
                 'created_by' => $request->user()->id,
             ]);
-            Payment::create([
+
+            $journal = Journal::create([
+                'fiscal_year_id' => $purchaseRequest->fiscal_year_id,
+                'journal_number' => 'PAY-DIR-'.now()->format('YmdHis').'-'.random_int(100, 999),
+                'journal_date' => $data['invoice_date'],
+                'journal_type' => 'manual',
+                'reference' => $invoice->invoice_number,
+                'description' => 'Direct receipt/payment '.$invoice->invoice_number,
+                'status' => 'posted',
+                'posted_by' => $request->user()->id,
+                'posted_at' => now(),
+                'source_type' => 'direct_receipt_invoice',
+                'source_id' => $invoice->id,
+                'original_amount' => $totalAmount,
+                'converted_amount' => $totalAmount,
+                'exchange_rate' => 1,
+                'rate_date' => $data['invoice_date'],
+                'rate_source' => 'direct_receipt_snapshot',
+            ]);
+
+            $expenseTotal = 0;
+            foreach ($purchaseRequest->lines as $line) {
+                $lineAmount = round((float) ($line->total_amount ?: ((float) $line->quantity * (float) $line->unit_price)), 2);
+                if ($lineAmount <= 0) continue;
+                $expenseAccount = $line->budgetLine?->glAccount ?: $fallbackExpenseAccount;
+                if (! $expenseAccount) {
+                    throw ValidationException::withMessages(['account' => 'COA expense belum tersedia untuk item '.$line->item_description.'.']);
+                }
+                $journal->lines()->create([
+                    'account_id' => $expenseAccount->id,
+                    'project_id' => $purchaseRequest->project_id,
+                    'donor_id' => $purchaseRequest->project?->grantAgreement?->donor_id,
+                    'program_id' => $purchaseRequest->project?->program_id,
+                    'budget_line_id' => $line->budget_line_id,
+                    'line_description' => $line->item_description,
+                    'debit' => $lineAmount,
+                    'credit' => 0,
+                    'line_order' => $line->line_order ?: $line->id,
+                ]);
+                $expenseTotal += $lineAmount;
+            }
+            if ($expenseTotal <= 0) {
+                $expenseAccount = $fallbackExpenseAccount;
+                if (! $expenseAccount) {
+                    throw ValidationException::withMessages(['account' => 'COA expense belum tersedia untuk Direct Receipt/Invoice.']);
+                }
+                $journal->lines()->create([
+                    'account_id' => $expenseAccount->id,
+                    'project_id' => $purchaseRequest->project_id,
+                    'donor_id' => $purchaseRequest->project?->grantAgreement?->donor_id,
+                    'program_id' => $purchaseRequest->project?->program_id,
+                    'line_description' => 'Direct receipt '.$invoice->invoice_number,
+                    'debit' => $totalAmount,
+                    'credit' => 0,
+                    'line_order' => 1,
+                ]);
+                $expenseTotal = $totalAmount;
+            } elseif (abs($expenseTotal - $totalAmount) >= 0.01) {
+                $expenseAccount = $fallbackExpenseAccount;
+                if (! $expenseAccount) {
+                    throw ValidationException::withMessages(['amount' => 'Total line PR tidak sama dengan total PR dan tidak dapat diseimbangkan.']);
+                }
+                $journal->lines()->create([
+                    'account_id' => $expenseAccount->id,
+                    'project_id' => $purchaseRequest->project_id,
+                    'donor_id' => $purchaseRequest->project?->grantAgreement?->donor_id,
+                    'program_id' => $purchaseRequest->project?->program_id,
+                    'line_description' => 'Direct receipt adjustment '.$invoice->invoice_number,
+                    'debit' => max(round($totalAmount - $expenseTotal, 2), 0),
+                    'credit' => max(round($expenseTotal - $totalAmount, 2), 0),
+                    'line_order' => 998,
+                ]);
+            }
+            $journal->lines()->create([
+                'account_id' => $bankGlAccountId,
+                'project_id' => $purchaseRequest->project_id,
+                'donor_id' => $purchaseRequest->project?->grantAgreement?->donor_id,
+                'program_id' => $purchaseRequest->project?->program_id,
+                'line_description' => 'Direct payment '.$invoice->invoice_number,
+                'debit' => 0,
+                'credit' => $totalAmount,
+                'line_order' => 999,
+            ]);
+
+            $payment = Payment::create([
+                'fiscal_year_id' => $purchaseRequest->fiscal_year_id,
                 'supplier_invoice_id' => $invoice->id,
                 'vendor_id' => $purchaseRequest->vendor_id,
-                'bank_account_id' => $data['bank_account_id'],
+                'bank_account_id' => $bank->id,
                 'payment_method_id' => $data['payment_method_id'] ?? null,
                 'payment_number' => 'DIR-PAY-'.now()->format('YmdHis').'-'.random_int(100, 999),
                 'payment_date' => $data['invoice_date'],
-                'amount' => $purchaseRequest->total_amount,
+                'amount' => $totalAmount,
+                'original_amount' => $totalAmount,
+                'converted_amount' => $totalAmount,
                 'reference' => $invoice->invoice_number,
-                'status' => 'draft',
+                'status' => 'paid',
+                'journal_id' => $journal->id,
                 'created_by' => $request->user()->id,
             ]);
-            return $invoice;
+
+            BankTransaction::create([
+                'fiscal_year_id' => $purchaseRequest->fiscal_year_id,
+                'bank_account_id' => $bank->id,
+                'project_id' => $purchaseRequest->project_id,
+                'payment_id' => $payment->id,
+                'journal_id' => $journal->id,
+                'transaction_date' => $data['invoice_date'],
+                'reference' => $payment->payment_number,
+                'description' => 'Direct payment '.$invoice->invoice_number,
+                'debit' => 0,
+                'credit' => $totalAmount,
+                'status' => 'matched',
+                'created_by' => $request->user()->id,
+            ]);
+
+            $invoice->update([
+                'journal_id' => $journal->id,
+                'posted_by' => $request->user()->id,
+                'posted_at' => now(),
+            ]);
+
+            app(BudgetMonitoringService::class)->releaseForSource(
+                PurchaseRequest::class,
+                $purchaseRequest->id,
+                'converted',
+                $request->user()->id,
+            );
+
+            return $invoice->fresh();
         });
 
-        return response()->json(['success' => true, 'message' => 'Direct receipt/invoice berhasil dibuat.', 'data' => $this->formatInvoice($invoice->load(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']))], Response::HTTP_CREATED);
+        return response()->json(['success' => true, 'message' => 'Direct receipt/invoice berhasil dibuat dan dibayar.', 'data' => $this->formatInvoice($invoice->load(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']))], Response::HTTP_CREATED);
     }
 
     public function threeWayMatch(Request $request, SupplierInvoice $supplierInvoice): JsonResponse

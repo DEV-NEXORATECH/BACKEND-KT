@@ -314,7 +314,17 @@ class ApprovalCenterController extends Controller
         if (! $moduleFilter || $moduleFilter === 'ap') {
             if ($user->hasAnyPermission(['ap.post', 'ap.pay'])) {
                 $invoices = SupplierInvoice::with(['vendor'])
-                    ->whereIn('status', ['draft', 'unposted', 'matched'])
+                    // Draft/unmatched invoices must go through 3-way match and
+                    // submit first; listing them here makes Approve fail later.
+                    ->whereIn('status', ['unposted', 'matched'])
+                    ->whereExists(function ($query) {
+                        $query->select(DB::raw(1))
+                            ->from('approval_workflow_runs')
+                            ->whereColumn('approval_workflow_runs.approvable_id', 'supplier_invoices.id')
+                            ->where('approval_workflow_runs.approvable_type', SupplierInvoice::class)
+                            ->where('approval_workflow_runs.module', 'ap')
+                            ->where('approval_workflow_runs.status', 'in_progress');
+                    })
                     ->latest('id')
                     ->get()
                     ->map(fn (SupplierInvoice $inv) => [
