@@ -7,14 +7,16 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Schema;
 
+/**
+ * @mixin Model
+ * @method static void addGlobalScope(string $identifier, \Closure $implementation)
+ * @method static void creating(\Closure $callback)
+ */
 trait FiscalYearScopedTrait
 {
     protected static function bootFiscalYearScopedTrait(): void
     {
-        /** @var class-string<Model> $modelClass */
-        $modelClass = static::class;
-
-        $modelClass::addGlobalScope('fiscal_year_context', function (Builder $query) {
+        static::addGlobalScope('fiscal_year_context', function (Builder $query) {
             if (! function_exists('request')) {
                 return;
             }
@@ -57,7 +59,7 @@ trait FiscalYearScopedTrait
             }
         });
 
-        $modelClass::creating(function ($model) {
+        static::creating(function (Model $model) {
             if (! $model->getAttribute('fiscal_year_id') && function_exists('request')) {
                 $fiscalYearId = request()->query('fiscal_year_id')
                     ?: request()->header('X-Fiscal-Year-Id')
