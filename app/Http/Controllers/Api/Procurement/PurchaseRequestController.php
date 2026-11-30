@@ -177,7 +177,12 @@ class PurchaseRequestController extends Controller
         $workflowRequesterId = $purchaseRequest->requester_id
             ?: $purchaseRequest->created_by
             ?: $request->user()->id;
-        $workflow->start('procurement', $purchaseRequest, (float) $purchaseRequest->total_amount, $workflowRequesterId);
+        $run = $workflow->start('procurement', $purchaseRequest, (float) $purchaseRequest->total_amount, $workflowRequesterId);
+        if (! $run) {
+            throw ValidationException::withMessages([
+                'approval' => 'Approval Matrix belum menghasilkan workflow untuk Purchase Request ini.',
+            ]);
+        }
         $purchaseRequest->forceFill([
             'status' => 'submitted',
             'submitted_by' => $request->user()->id,
@@ -275,7 +280,12 @@ class PurchaseRequestController extends Controller
             ?: $purchaseRequest->created_by
             ?: $request->user()->id;
 
-        $workflow->start('procurement', $purchaseRequest, (float) $purchaseRequest->total_amount, $workflowRequesterId);
+        $run = $workflow->start('procurement', $purchaseRequest, (float) $purchaseRequest->total_amount, $workflowRequesterId);
+        if (! $run) {
+            throw ValidationException::withMessages([
+                'approval' => 'Approval Matrix belum menghasilkan workflow untuk Purchase Request ini.',
+            ]);
+        }
         return $this->transition($purchaseRequest, 'draft', 'submitted', [
             'submitted_by' => request()->user()->id,
             'submitted_at' => now(),

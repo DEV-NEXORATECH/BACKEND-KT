@@ -8,6 +8,7 @@ use App\Models\Master\ApprovalMatrix;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Approval\ApprovalWorkflowService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -37,6 +38,39 @@ class ApprovalWorkflowTest extends TestCase
 
         $this->assertSame('approved', ApprovalWorkflowRun::query()->first()->status);
         $this->assertDatabaseCount('approval_workflow_actions', 2);
+    }
+
+    public function test_missing_workflow_does_not_fallback_to_matrix_preview(): void
+    {
+        ApprovalMatrix::query()->delete();
+        $requesterRole = $this->role('Requester Without Run', ['expense.submit']);
+        $approverRole = $this->role('Configured Approver Without Run', ['expense.approve']);
+        $requester = User::factory()->create(['role_id' => $requesterRole->id]);
+        $approver = User::factory()->create(['name' => 'Denny Bhatara', 'role_id' => $approverRole->id]);
+
+        ApprovalMatrix::create([
+            'module' => 'expense',
+            'level' => 1,
+            'min_amount' => 0,
+            'role_id' => $approverRole->id,
+            'is_active' => true,
+        ]);
+        $expense = ExpenseRequest::create([
+            'request_number' => 'EXP-WF-NO-RUN',
+            'requester_id' => $requester->id,
+            'expense_type' => 'reimbursement',
+            'request_date' => '2026-09-23',
+            'description' => 'Configured matrix without workflow run',
+            'attachments' => ['receipt.pdf'],
+            'total_amount' => 500,
+            'status' => 'submitted',
+        ]);
+
+        $progress = app(ApprovalWorkflowService::class)->progressFor('expense', $expense, $approver);
+
+        $this->assertFalse($progress['can_approve']);
+        $this->assertSame('approval_not_started', $progress['can_approve_reason']);
+        $this->assertSame([], $progress['steps']);
     }
 
     private function role(string $name, array $permissions): Role

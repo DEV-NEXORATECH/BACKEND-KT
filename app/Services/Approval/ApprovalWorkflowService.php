@@ -104,7 +104,13 @@ class ApprovalWorkflowService
             $run = ApprovalWorkflowRun::query()
                 ->where(['module' => $module, 'approvable_type' => $entity::class, 'approvable_id' => $entity->getKey()])
                 ->lockForUpdate()->first();
-            if (! $run) return ['managed' => false, 'completed' => true, 'next_level' => null];
+            if (! $run) {
+                if (in_array($module, ['procurement', 'pr'], true)) {
+                    throw ValidationException::withMessages(['approval' => 'Approval workflow belum dibuat untuk dokumen ini. Dokumen harus disubmit ulang.']);
+                }
+
+                return ['managed' => false, 'completed' => true, 'next_level' => null];
+            }
             if ($run->status === 'approved') return ['managed' => true, 'completed' => true, 'next_level' => null];
             if ($run->status !== 'in_progress') throw ValidationException::withMessages(['approval' => 'Workflow approval tidak aktif.']);
             $run->load('actions.approvalMatrix');
@@ -140,7 +146,13 @@ class ApprovalWorkflowService
             $run = ApprovalWorkflowRun::query()
                 ->where(['module' => $module, 'approvable_type' => $entity::class, 'approvable_id' => $entity->getKey()])
                 ->lockForUpdate()->first();
-            if (! $run) return;
+            if (! $run) {
+                if (in_array($module, ['procurement', 'pr'], true)) {
+                    throw ValidationException::withMessages(['approval' => 'Approval workflow belum dibuat untuk dokumen ini. Dokumen harus disubmit ulang.']);
+                }
+
+                return;
+            }
             $run->load('actions.approvalMatrix');
             $currentActions = $run->actions()->where('level', $run->current_level)->where('status', 'pending')->get();
             if ($asReviewer && $this->isRequester($entity, $user)) {
@@ -417,7 +429,30 @@ class ApprovalWorkflowService
     public function progressFor(string $module, Model $entity, ?User $viewer = null): array
     {
         $run = $this->runFor($module, $entity);
-        if (!$run && $module !== 'journal') return $this->legacyProgressFor($module, $entity, $viewer);
+        if (! $run && $module !== 'journal') {
+            $amount = (float) ($entity->getAttribute('total_amount') ?? $entity->getAttribute('amount') ?? $entity->getAttribute('tax_amount') ?? $entity->getAttribute('acquisition_cost') ?? 0);
+            $requiresApproval = $this->requiresApproval($module, $entity, $amount, $viewer);
+
+            return [
+                'status' => 'not_started',
+                'document_status' => $entity->getAttribute('status'),
+                'current_level' => null,
+                'current_stage' => null,
+                'completed_count' => 0,
+                'total_count' => 0,
+                'can_approve' => false,
+                'can_post' => false,
+                'unavailable_reason' => $requiresApproval ? 'approval_not_started' : null,
+                'can_approve_reason' => $requiresApproval ? 'approval_not_started' : null,
+                'can_post_reason' => $requiresApproval ? 'approval_pending' : null,
+                'needs_approver_assignment' => false,
+                'requires_approval' => $requiresApproval,
+                'configured_stages_count' => 0,
+                'configured_stage' => null,
+                'configured_approvers' => [],
+                'steps' => [],
+            ];
+        }
         $actions = $run?->actions ?? collect();
         $active = $run?->status === 'in_progress'
             ? $actions->filter(fn ($a) => $a->status === 'pending' && (int)$a->level === (int)$run->current_level)
@@ -591,113 +626,6 @@ class ApprovalWorkflowService
                 && ($module !== 'journal' || $user->hasPermission('accounting.journal.post')))
             ->map(fn ($user) => ['user_id' => $user->id, 'employee_id' => app(ApprovalIdentityResolver::class)->employeeId($user), 'name' => $user->name, 'role_id' => $user->role_id])
             ->values()->all();
-    }
-
-    private function legacyProgressFor(string $module, Model $entity, ?User $viewer = null): array
-    {
-        $run = $this->runFor($module, $entity);
-        if (! $run) {
-            $amount = (float) ($entity->getAttribute('total_amount') ?? $entity->getAttribute('amount') ?? $entity->getAttribute('tax_amount') ?? $entity->getAttribute('acquisition_cost') ?? 0);
-            $matrices = $this->matricesFor($module, $entity, $amount);
-            $finalStatuses = ['approved', 'posted', 'paid', 'completed', 'reported', 'reconciled', 'matched', 'applied', 'active'];
-            $entityStatus = strtolower((string) ($entity->getAttribute('status') ?: 'draft'));
-            if ($matrices->isNotEmpty() && in_array($entityStatus, $finalStatuses, true)) {
-                $actor = null;
-                $actorId = $entity->getAttribute('approved_by') ?: $entity->getAttribute('posted_by') ?: $entity->getAttribute('verified_by');
-                if ($actorId) $actor = User::with('employee.positionMaster')->find($actorId);
-                return [
-                    'status' => $entity->getAttribute('status'),
-                    'current_level' => null,
-                    'current_stage' => null,
-                    'completed_count' => $matrices->count(),
-                    'total_count' => $matrices->count(),
-                    'steps' => $matrices->map(fn ($matrix) => [
-                        'level' => (int) $matrix->level,
-                        'label' => $matrix->approver_title ?: ($matrix->role?->name ?: 'Approval Level '.$matrix->level),
-                        'status' => 'approved',
-                        'approver_name' => $actor?->name,
-                        'approver_position' => $actor?->employee?->position_name ?: $actor?->employee?->positionMaster?->name ?: $matrix->approver_title,
-                        'signature_url' => $actor?->employee?->signature_path ? url($actor->employee->signature_path) : null,
-                        'approved_at' => ($approvalDate = $entity->getAttribute('approved_at') ?: $entity->getAttribute('updated_at')) ? \Carbon\CarbonImmutable::parse($approvalDate)->toISOString() : null,
-                    ])->values()->all(),
-                ];
-            }
-            if ($matrices->isNotEmpty()) {
-                return [
-                    'status' => $entity->getAttribute('status') ?: 'draft',
-                    'current_level' => 1,
-                    'current_stage' => $matrices->first()?->approver_title ?: ($matrices->first()?->role?->name ?? 'Approval Level 1'),
-                    'completed_count' => 0,
-                    'total_count' => $matrices->count(),
-                    'steps' => $matrices->map(function ($matrix, $index) {
-                        $approver = $matrix->user?->name ?: $matrix->employee?->name;
-                        return [
-                            'level' => (int) $matrix->level,
-                            'label' => $matrix->approver_title ?: ($matrix->role?->name ?: 'Approval Level '.$matrix->level),
-                            'status' => $index === 0 ? 'pending' : 'upcoming',
-                            'approver_name' => $approver,
-                            'approver_position' => $matrix->employee?->position ?: $matrix->approver_title ?: $matrix->role?->name,
-                            'signature_url' => $matrix->employee?->signature_path ? url($matrix->employee->signature_path) : null,
-                            'approved_at' => null,
-                        ];
-                    })->values()->all(),
-                ];
-            }
-            return [
-                'status' => $entity->getAttribute('status') ?: 'draft',
-                'current_level' => null,
-                'current_stage' => null,
-                'completed_count' => 0,
-                'total_count' => 0,
-                'steps' => [],
-            ];
-        }
-
-        // A workflow has one approval action per level. Older seed data could
-        // contain duplicate matrix rows, so collapse legacy duplicates here
-        // without changing the stored audit records.
-        $actions = $run->actions
-            ->sortBy(fn ($action) => sprintf('%08d-%08d', (int) $action->level, (int) $action->id))
-            ->groupBy('level')
-            ->map(fn ($levelActions) => $levelActions->first())
-            ->values();
-        $amount = (float) ($entity->getAttribute('total_amount') ?? $entity->getAttribute('amount') ?? $entity->getAttribute('tax_amount') ?? $entity->getAttribute('acquisition_cost') ?? 0);
-        $fallbackMatrices = $this->matricesFor($module, $entity, $amount)->keyBy('level');
-        $isSuperAdmin = $viewer && $this->isSuperAdmin($viewer);
-        $visibleActions = $isSuperAdmin
-            ? $actions
-            : $actions->filter(fn ($action) => in_array($action->status, ['approved', 'pending'], true))->values();
-        $current = $actions->first(fn ($action) => (int) $action->level === (int) $run->current_level && $action->status === 'pending');
-        $currentMatrix = $current?->approvalMatrix ?: $fallbackMatrices->get((int) $run->current_level);
-
-        return [
-            'status' => $run->status,
-            'current_level' => $run->status === 'approved' ? null : (int) $run->current_level,
-            'current_stage' => $currentMatrix?->approver_title ?: ($currentMatrix?->role?->name ?? null),
-            'completed_count' => $actions->where('status', 'approved')->count(),
-            'total_count' => $actions->count(),
-            'steps' => $visibleActions->map(function ($action) use ($fallbackMatrices) {
-                $matrix = $action->approvalMatrix ?: $fallbackMatrices->get((int) $action->level);
-                return [
-                'level' => (int) $action->level,
-                'label' => $matrix?->approver_title ?: ($matrix?->role?->name ?: 'Approval Level '.$action->level),
-                'status' => $action->status,
-                'approver_name' => $action->actionBy?->name
-                    ?: $action->actionBy?->employee?->name
-                    ?: $matrix?->user?->name
-                    ?: $matrix?->employee?->name,
-                'approver_position' => $action->actionBy?->employee?->position_name
-                    ?: $action->actionBy?->employee?->position
-                    ?: $action->actionBy?->employee?->positionMaster?->name
-                    ?: $matrix?->approver_title
-                    ?: ($matrix?->role?->name ?? null),
-                'signature_url' => $action->actionBy?->employee?->signature_path
-                    ? url($action->actionBy->employee->signature_path)
-                    : null,
-                'approved_at' => $action->action_at?->toISOString(),
-                ];
-            })->values()->all(),
-        ];
     }
 
     private function runFor(string $module, Model $entity): ?ApprovalWorkflowRun
