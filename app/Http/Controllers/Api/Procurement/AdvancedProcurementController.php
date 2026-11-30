@@ -486,6 +486,8 @@ class AdvancedProcurementController extends Controller
 
     private function formatRfq(Rfq $rfq): array
     {
+        $procurementPolicy = $this->procurementThreshold((float) ($rfq->purchaseRequest?->total_amount ?? 0));
+
         return [
             'id' => $rfq->id,
             'fiscal_year_id' => $rfq->fiscal_year_id,
@@ -497,6 +499,7 @@ class AdvancedProcurementController extends Controller
             'donor_name' => $rfq->purchaseRequest?->donor_name,
             'vendor_name' => $rfq->purchaseRequest?->vendor?->name,
             'total_amount' => $rfq->purchaseRequest?->total_amount,
+            'procurement_policy' => $procurementPolicy,
             'rfq_date' => $rfq->rfq_date?->toDateString(),
             'submission_deadline' => $rfq->submission_deadline?->toDateString(),
             'required_delivery_date' => $rfq->required_delivery_date?->toDateString(),

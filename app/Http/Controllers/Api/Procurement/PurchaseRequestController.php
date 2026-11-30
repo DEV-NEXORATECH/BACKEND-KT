@@ -657,6 +657,7 @@ class PurchaseRequestController extends Controller
             'item_types' => $types,
             'total_amount' => $total,
             'route' => $route,
+            'requires_cba' => in_array($route, ['rfq_three_quotations_cba', 'rfq_five_quotations_cba', 'open_tender_cba'], true),
             'requirement' => $requirement,
             'fulfillment' => $fulfillment,
         ];
