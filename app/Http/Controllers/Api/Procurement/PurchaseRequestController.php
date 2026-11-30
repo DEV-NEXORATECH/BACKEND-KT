@@ -550,6 +550,7 @@ class PurchaseRequestController extends Controller
     private function canEditAsProcurement(Request $request): bool
     {
         return $request->user()->hasAnyPermission([
+            'procurement.pr.update',
             'procurement.po.create',
             'procurement.rfq.create',
             'procurement.cba.create',
