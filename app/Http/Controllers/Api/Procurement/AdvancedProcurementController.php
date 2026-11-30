@@ -379,6 +379,7 @@ class AdvancedProcurementController extends Controller
             'contract_number' => ['nullable', 'string', 'max:80'],
             'contract_date' => ['nullable', 'date'],
             'terms' => ['nullable', 'string'],
+            'payment_method' => ['required', 'in:cash,ebt'],
         ]);
 
         $cba->load(['rfq.purchaseRequest.lines', 'purchaseRequest.lines']);
@@ -400,6 +401,7 @@ class AdvancedProcurementController extends Controller
                 'contract_number' => $data['contract_number'] ?? null,
                 'po_date' => $data['po_date'],
                 'contract_date' => $data['contract_date'] ?? null,
+                'payment_method' => $data['payment_method'],
                 'terms' => $data['terms'] ?? $cba->selectedQuotation?->terms,
                 'status' => 'draft',
                 'created_by' => request()->user()->id,
@@ -449,6 +451,7 @@ class AdvancedProcurementController extends Controller
             'contract_number' => ['nullable', 'string', 'max:80'],
             'contract_date' => ['nullable', 'date'],
             'terms' => ['nullable', 'string'],
+            'payment_method' => ['required', 'in:cash,ebt'],
         ]);
         $quotation = $rfq->quotations()->whereKey($data['selected_quotation_id'])->firstOrFail();
         $pr = $rfq->purchaseRequest;
@@ -461,6 +464,7 @@ class AdvancedProcurementController extends Controller
                 'contract_number' => $data['contract_number'] ?? null,
                 'po_date' => $data['po_date'],
                 'contract_date' => $data['contract_date'] ?? null,
+                'payment_method' => $data['payment_method'],
                 'terms' => trim(($data['terms'] ?? '').(($data['justification_of_decision'] ?? null) ? "\nJustification of decision: ".$data['justification_of_decision'] : '')),
                 'status' => 'draft',
                 'created_by' => request()->user()->id,

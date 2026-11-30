@@ -24,7 +24,7 @@ class PurchaseOrder extends Model
 
     protected $fillable = [
         'fiscal_year_id', 'purchase_request_id', 'rfq_id', 'cba_id', 'vendor_id', 'po_number', 'po_date',
-        'required_delivery_date', 'delivery_method', 'payment_terms', 'delivery_address',
+        'required_delivery_date', 'delivery_method', 'payment_terms', 'payment_method', 'delivery_address',
         'supplier_company_name', 'supplier_contact_name', 'supplier_email', 'supplier_phone', 'supplier_fax', 'supplier_mobile', 'supplier_address',
         'delivery_contact_name', 'delivery_contact_email',
         'procurement_contact_name', 'procurement_contact_email', 'procurement_address',

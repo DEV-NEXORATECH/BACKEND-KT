@@ -370,26 +370,35 @@ class ApprovalWorkflowService
 
     private function closeApprovalNotification(ApprovalWorkflowRun $run, int $userId, int $level): void
     {
+        $newActionUrl = $this->approvalActionUrl($run->module, (int) $run->approvable_id, $level);
+        $legacyActionUrl = '/expenses-approvals/approvals?module='.rawurlencode($run->module).'&id='.(int) $run->approvable_id.'&level='.$level;
+
         Notification::query()
             ->where('user_id', $userId)
             ->where('type', 'approval')
-            ->where('action_url', $this->approvalActionUrl($run->module, (int) $run->approvable_id, $level))
+            ->whereIn('action_url', [$newActionUrl, $legacyActionUrl])
             ->whereNull('read_at')
             ->update(['read_at' => now()]);
     }
 
     private function closeAllApprovalNotifications(ApprovalWorkflowRun $run): void
     {
+        $newPattern = '/approvals?module='.rawurlencode($run->module).'&id='.(int) $run->approvable_id.'&level=%';
+        $legacyPattern = '/expenses-approvals/approvals?module='.rawurlencode($run->module).'&id='.(int) $run->approvable_id.'&level=%';
+
         Notification::query()
             ->where('type', 'approval')
-            ->where('action_url', 'like', '/expenses-approvals/approvals?module='.rawurlencode($run->module).'&id='.(int) $run->approvable_id.'&level=%')
+            ->where(function ($query) use ($newPattern, $legacyPattern) {
+                $query->where('action_url', 'like', $newPattern)
+                    ->orWhere('action_url', 'like', $legacyPattern);
+            })
             ->whereNull('read_at')
             ->update(['read_at' => now()]);
     }
 
     private function approvalActionUrl(string $module, int $entityId, int $level): string
     {
-        return '/expenses-approvals/approvals?module='.rawurlencode($module).'&id='.$entityId.'&level='.$level;
+        return '/approvals?module='.rawurlencode($module).'&id='.$entityId.'&level='.$level;
     }
 
     private function moduleLabel(string $module): string
