@@ -519,7 +519,7 @@ class ProcurementFulfillmentController extends Controller
                 'supplier_waybill_number' => $data['supplier_waybill_number'] ?? null,
                 'receiving_location' => $data['receiving_location'] ?? null,
                 'donor_name' => $data['donor_name'] ?? null,
-                'acceptable_for_payment' => $data['acceptable_for_payment'] ?? null,
+                'acceptable_for_payment' => $data['acceptable_for_payment'] ?? true,
                 'remarks' => $data['remarks'] ?? null,
                 'receipt_by_name' => $data['receipt_by_name'] ?? null,
                 'receipt_by_position' => $data['receipt_by_position'] ?? null,
