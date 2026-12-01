@@ -24,6 +24,7 @@ use App\Services\Budget\BudgetMonitoringService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -565,6 +566,7 @@ class ProcurementFulfillmentController extends Controller
             'requester_name' => ['nullable', 'string', 'max:120'],
             'requester_position' => ['nullable', 'string', 'max:120'],
             'notes' => ['nullable', 'string'],
+            'attachment' => ['nullable', 'file', 'mimes:pdf,png,jpg,jpeg', 'max:20480'],
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.purchase_order_line_id' => ['required', 'integer', 'exists:purchase_order_lines,id'],
             'lines.*.received_quantity' => ['required', 'numeric', 'min:0.01'],
@@ -572,8 +574,9 @@ class ProcurementFulfillmentController extends Controller
             'lines.*.comment' => ['nullable', 'string'],
         ]);
         $this->validateOrderLines($purchaseOrder, $data['lines']);
+        $attachment = $request->file('attachment');
 
-        $grn = DB::transaction(function () use ($purchaseOrder, $data) {
+        $grn = DB::transaction(function () use ($purchaseOrder, $data, $attachment) {
             $grn = GoodsReceipt::create([
                 'purchase_order_id' => $purchaseOrder->id,
                 'grn_number' => $data['grn_number'] ?? ('GRN-'.now()->format('YmdHis').'-'.random_int(100, 999)),
@@ -593,6 +596,13 @@ class ProcurementFulfillmentController extends Controller
                 'received_at' => now(),
                 'created_by' => request()->user()->id,
             ]);
+
+            if ($attachment) {
+                $extension = strtolower($attachment->getClientOriginalExtension());
+                $filename = Str::uuid().'_'.Str::slug(pathinfo($attachment->getClientOriginalName(), PATHINFO_FILENAME)).'.'.$extension;
+                $path = $attachment->storeAs("goods-receipt-attachments/{$grn->id}", $filename, 'local');
+                $grn->update(['attachments' => [$path]]);
+            }
 
             foreach ($data['lines'] as $line) {
                 $grn->lines()->create($line);
@@ -1061,6 +1071,25 @@ class ProcurementFulfillmentController extends Controller
             'requester_name' => $grn->requester_name,
             'requester_position' => $grn->requester_position,
             'notes' => $grn->notes,
+            'attachments' => collect((array) ($grn->attachments ?? []))->map(function ($item, $index) use ($grn) {
+                if (is_array($item)) {
+                    return array_merge($item, [
+                        'index' => $item['index'] ?? $index,
+                        'url' => $item['url'] ?? url("/api/v1/attachments/grn/{$grn->id}/{$index}"),
+                        'download_url' => $item['download_url'] ?? url("/api/v1/attachments/grn/{$grn->id}/{$index}"),
+                    ]);
+                }
+                $filename = basename((string) $item);
+                $cleanName = str_contains($filename, '_') ? Str::after($filename, '_') : $filename;
+                return [
+                    'index' => $index,
+                    'name' => $cleanName,
+                    'path' => (string) $item,
+                    'url' => url("/api/v1/attachments/grn/{$grn->id}/{$index}"),
+                    'download_url' => url("/api/v1/attachments/grn/{$grn->id}/{$index}"),
+                    'is_image' => in_array(strtolower(pathinfo($filename, PATHINFO_EXTENSION)), ['jpg', 'jpeg', 'png'], true),
+                ];
+            })->values()->all(),
             'status' => $grn->status,
             'total_amount' => $lines->sum('total_amount'),
             'lines' => $lines,
