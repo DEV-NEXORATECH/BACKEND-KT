@@ -199,7 +199,12 @@ class AdvancedProcurementController extends Controller
         if ($policy['min_quotes'] === 0) {
             throw ValidationException::withMessages(['status' => 'PR ini tidak menggunakan RFQ quotation.']);
         }
-        if (! $existingQuotation && $rfq->quotations()->count() >= $policy['min_quotes']) {
+        if ($existingQuotation) {
+            throw ValidationException::withMessages([
+                'vendor_id' => 'Vendor ini sudah memiliki quotation pada RFQ ini. Pilih vendor lain.',
+            ]);
+        }
+        if ($rfq->quotations()->count() >= $policy['min_quotes']) {
             throw ValidationException::withMessages([
                 'quotations' => "Route procurement ini hanya membutuhkan {$policy['min_quotes']} quotation.",
             ]);
@@ -211,18 +216,16 @@ class AdvancedProcurementController extends Controller
         $data['attachment_name'] = $document->getClientOriginalName();
         $data['attachment_path'] = $document->store('procurement/quotations', 'public');
         unset($data['quotation_document']);
-        $quotation = VendorQuotation::updateOrCreate(
-            ['rfq_id' => $rfq->id, 'vendor_id' => $data['vendor_id']],
-            [
-                ...$data,
-                'currency_code' => $data['currency_code'] ?? 'IDR',
-                'technical_score' => $technical,
-                'financial_score' => $financial,
-                'total_score' => round(($technical * 0.4) + ($financial * 0.6), 2),
-                'status' => 'submitted',
-                'created_by' => request()->user()->id,
-            ],
-        );
+        $quotation = VendorQuotation::create([
+            'rfq_id' => $rfq->id,
+            ...$data,
+            'currency_code' => $data['currency_code'] ?? 'IDR',
+            'technical_score' => $technical,
+            'financial_score' => $financial,
+            'total_score' => round(($technical * 0.4) + ($financial * 0.6), 2),
+            'status' => 'submitted',
+            'created_by' => request()->user()->id,
+        ]);
         $rfq->vendors()->updateExistingPivot($data['vendor_id'], ['status' => 'responded']);
 
         return response()->json(['success' => true, 'message' => 'Quotation vendor berhasil dicatat.', 'data' => $this->formatQuotation($quotation->load('vendor:id,code,name'))], Response::HTTP_CREATED);
