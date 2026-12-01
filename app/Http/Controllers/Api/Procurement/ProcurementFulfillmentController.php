@@ -1003,6 +1003,7 @@ class ProcurementFulfillmentController extends Controller
             'supplier_acceptance_title' => $po->getAttribute('supplier_acceptance_title'),
             'terms' => $po->getAttribute('terms'),
             'status' => $po->getAttribute('status'),
+            'attachments' => $po->getAttribute('attachments') ?? [],
             'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('po', $po, request()->user()),
             'subtotal_amount' => $po->getAttribute('subtotal_amount'),
             'total_amount' => $po->getAttribute('total_amount'),
