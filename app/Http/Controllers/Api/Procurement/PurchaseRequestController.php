@@ -752,6 +752,8 @@ class PurchaseRequestController extends Controller
             'procurement_route_label' => $this->procurementRouteLabel($purchaseRequest, $checklist),
             'rfqs' => $purchaseRequest->rfqs->map(fn ($rfq) => [
                 'id' => $rfq->id,
+                'rfq_number' => $rfq->rfq_number,
+                'status' => $rfq->status,
                 'quotation_count' => $rfq->quotations->count(),
                 'document_count' => $rfq->quotations->whereNotNull('attachment_path')->count(),
                 'cba_id' => $rfq->cba?->id,

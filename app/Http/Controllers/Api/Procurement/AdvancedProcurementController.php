@@ -193,6 +193,18 @@ class AdvancedProcurementController extends Controller
             throw ValidationException::withMessages(['vendor_id' => 'Vendor belum diundang dalam RFQ ini.']);
         }
 
+        $rfq->loadMissing('purchaseRequest');
+        $policy = $this->procurementThreshold((float) ($rfq->purchaseRequest?->total_amount ?? 0));
+        $existingQuotation = $rfq->quotations()->where('vendor_id', $data['vendor_id'])->exists();
+        if ($policy['min_quotes'] === 0) {
+            throw ValidationException::withMessages(['status' => 'PR ini tidak menggunakan RFQ quotation.']);
+        }
+        if (! $existingQuotation && $rfq->quotations()->count() >= $policy['min_quotes']) {
+            throw ValidationException::withMessages([
+                'quotations' => "Route procurement ini hanya membutuhkan {$policy['min_quotes']} quotation.",
+            ]);
+        }
+
         $technical = (float) ($data['technical_score'] ?? 0);
         $financial = (float) ($data['financial_score'] ?? 0);
         $document = $request->file('quotation_document');
