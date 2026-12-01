@@ -704,7 +704,9 @@ class ProcurementFulfillmentController extends Controller
                 'due_date' => $data['due_date'] ?? null,
                 'notes' => trim(($data['notes'] ?? '')."\nPayment method: ".strtoupper($data['payment_method'])),
                 'status' => 'paid',
-                'match_status' => 'not_required',
+                // Direct Receipt/Invoice does not use 3-way matching, but the
+                // column only accepts the standard match enum values.
+                'match_status' => 'unchecked',
                 'total_amount' => $totalAmount,
                 'paid_amount' => $totalAmount,
                 'created_by' => $request->user()->id,
