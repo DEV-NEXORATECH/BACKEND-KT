@@ -66,7 +66,7 @@ class ProcurementFulfillmentController extends Controller
         $changed = collect(['contract_number', 'contract_date', 'terms'])->filter(fn ($field) => array_key_exists($field, $data) && (string) $purchaseOrder->getAttribute($field) !== (string) $data[$field])->mapWithKeys(fn ($field) => [$field => ['old' => $purchaseOrder->getAttribute($field), 'new' => $data[$field]]])->all();
         if ($changed === []) throw ValidationException::withMessages(['changes' => 'Tidak ada perubahan kontrak yang diajukan.']);
         $version = (int) $purchaseOrder->amendments()->max('version') + 1;
-        $amendment = $purchaseOrder->amendments()->create(['amendment_number' => $purchaseOrder->po_number.'-AMD-'.str_pad((string) $version, 2, '0', STR_PAD_LEFT), 'version' => $version, 'changes' => $changed, 'reason' => $data['reason'], 'status' => 'pending_approval', 'created_by' => $request->user()->id]);
+        $amendment = $purchaseOrder->amendments()->create(['amendment_number' => $purchaseOrder->getAttribute('po_number').'-AMD-'.str_pad((string) $version, 2, '0', STR_PAD_LEFT), 'version' => $version, 'changes' => $changed, 'reason' => $data['reason'], 'status' => 'pending_approval', 'created_by' => $request->user()->id]);
         return response()->json(['success' => true, 'message' => 'PO amendment diajukan untuk approval.', 'data' => $amendment], Response::HTTP_CREATED);
     }
 
@@ -486,7 +486,7 @@ class ProcurementFulfillmentController extends Controller
             return $po->load(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']);
         });
 
-        $workflow->start('po', $po, (float) $po->total_amount, $po->created_by);
+        $workflow->start('po', $po, (float) $po->getAttribute('total_amount'), $po->getAttribute('created_by'));
         $po->update(['status' => 'submitted']);
 
         return response()->json(['success' => true, 'message' => 'PO berhasil dibuat dan diajukan ke Approval Matrix.', 'data' => $this->formatPo($po->fresh(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']))], Response::HTTP_CREATED);
@@ -505,7 +505,7 @@ class ProcurementFulfillmentController extends Controller
         // The requester is the PO creator, not the approver submitting the
         // action. Using the current approver here can remove their own matrix
         // stage through the anti-self-approval rule and leave no workflow.
-        $run = $workflow->start('po', $purchaseOrder, (float) $purchaseOrder->total_amount, $purchaseOrder->created_by);
+        $run = $workflow->start('po', $purchaseOrder, (float) $purchaseOrder->getAttribute('total_amount'), $purchaseOrder->getAttribute('created_by'));
         return response()->json(['success' => true, 'workflow_managed' => (bool) $run, 'message' => $run ? 'PO diajukan ke Approval Matrix.' : 'Tidak ada Approval Matrix PO aktif; PO siap diapprove.', 'data' => $this->formatPo($purchaseOrder->fresh(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']))]);
     }
 
@@ -526,11 +526,11 @@ class ProcurementFulfillmentController extends Controller
             ->where('approvable_id', $purchaseOrder->id)
             ->exists();
         if (! $runExists) {
-            $workflow->start('po', $purchaseOrder, (float) $purchaseOrder->total_amount, $purchaseOrder->created_by);
+            $workflow->start('po', $purchaseOrder, (float) $purchaseOrder->getAttribute('total_amount'), $purchaseOrder->getAttribute('created_by'));
         }
 
         $approval = $workflow->approve('po', $purchaseOrder, $request->user(), $request->input('notes'));
-        if (! $approval['managed'] && $workflow->requiresApproval('po', $purchaseOrder, (float) $purchaseOrder->total_amount)) throw ValidationException::withMessages(['approval' => 'PO harus disubmit ke Approval Matrix sebelum approval.']);
+        if (! $approval['managed'] && $workflow->requiresApproval('po', $purchaseOrder, (float) $purchaseOrder->getAttribute('total_amount'))) throw ValidationException::withMessages(['approval' => 'PO harus disubmit ke Approval Matrix sebelum approval.']);
         if ($approval['managed'] && ! $approval['completed']) return response()->json(['success' => true, 'message' => "Approval PO tahap selesai. Menunggu approver level {$approval['next_level']}.", 'data' => $this->formatPo($purchaseOrder->fresh(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']))]);
 
         $purchaseOrder->update([
@@ -601,7 +601,12 @@ class ProcurementFulfillmentController extends Controller
                 $extension = strtolower($attachment->getClientOriginalExtension());
                 $filename = Str::uuid().'_'.Str::slug(pathinfo($attachment->getClientOriginalName(), PATHINFO_FILENAME)).'.'.$extension;
                 $path = $attachment->storeAs("goods-receipt-attachments/{$grn->id}", $filename, 'local');
-                $grn->update(['attachments' => [$path]]);
+                $existingAttachments = collect((array) $grn->attachments)
+                    ->map(fn ($item) => is_array($item) ? ($item['path'] ?? null) : $item)
+                    ->filter(fn ($item) => is_string($item) && $item !== '')
+                    ->all();
+                $attachments = array_values(array_unique([...$existingAttachments, $path]));
+                $grn->update(['attachments' => $attachments]);
             }
 
             foreach ($data['lines'] as $line) {
@@ -931,6 +936,7 @@ class ProcurementFulfillmentController extends Controller
     private function formatPo(PurchaseOrder $po): array
     {
         $po->loadMissing([
+            'fiscalYear:id,year,name',
             'purchaseRequest:id,pr_number,project_id,justification,requester_name,requester_email,requester_phone,requester_address,donor_name,requester_program',
             'purchaseRequest.project:id,code,name,program_id,grant_agreement_id,relation_no',
             'purchaseRequest.project.program:id,code,name',
@@ -942,60 +948,68 @@ class ProcurementFulfillmentController extends Controller
             'lines.budgetLine:id,line_code,description,gl_account_id,currency_id',
             'lines.budgetLine.glAccount:id,code,name',
             'lines.budgetLine.currency:id,code,name',
+            'goodsReceipts.lines',
         ]);
 
+        $fiscalYear = $po->getRelationValue('fiscalYear');
+        $purchaseRequest = $po->getRelationValue('purchaseRequest');
+        $vendor = $po->getRelationValue('vendor');
+        $approvedBy = $po->getRelationValue('approvedBy');
+        $lines = $po->getRelationValue('lines') ?? collect();
+        $goodsReceipts = $po->getRelationValue('goodsReceipts') ?? collect();
+
         return [
-            'id' => $po->id,
-            'fiscal_year_id' => $po->fiscal_year_id,
-            'fiscal_year' => $po->fiscalYear?->only(['id', 'year', 'name']),
-            'po_number' => $po->po_number,
-            'purchase_request_id' => $po->purchase_request_id,
-            'pr_number' => $po->purchaseRequest?->pr_number,
-            'requester_name' => $po->purchaseRequest?->requester_name,
-            'requester_email' => $po->purchaseRequest?->requester_email,
-            'project_id' => $po->purchaseRequest?->project_id,
-            'project_name' => $po->purchaseRequest?->project?->name,
-            'relation_no' => $po->purchaseRequest?->project?->relation_no,
-            'program_name' => $po->purchaseRequest?->project?->program?->name ?: $po->purchaseRequest?->requester_program,
-            'grant_name' => $po->purchaseRequest?->project?->grantAgreement?->agreement_name,
-            'donor_name' => $po->purchaseRequest?->donor_name ?: $po->purchaseRequest?->project?->grantAgreement?->donor?->name,
-            'vendor_id' => $po->vendor_id,
-            'vendor_name' => $po->vendor?->name,
-            'supplier_company_name' => $po->supplier_company_name ?: $po->vendor?->name,
-            'po_date' => $po->po_date?->toDateString(),
-            'required_delivery_date' => $po->required_delivery_date?->toDateString(),
-            'delivery_method' => $po->delivery_method,
-            'payment_terms' => $po->payment_terms,
-            'payment_method' => $po->payment_method,
-            'delivery_address' => $po->delivery_address,
-            'delivery_contact_name' => $po->delivery_contact_name,
-            'delivery_contact_email' => $po->delivery_contact_email,
-            'supplier_contact_name' => $po->supplier_contact_name,
-            'supplier_email' => $po->supplier_email,
-            'supplier_phone' => $po->supplier_phone,
-            'supplier_fax' => $po->supplier_fax,
-            'supplier_mobile' => $po->supplier_mobile,
-            'supplier_address' => $po->supplier_address,
-            'procurement_contact_name' => $po->procurement_contact_name,
-            'procurement_contact_email' => $po->procurement_contact_email,
-            'procurement_address' => $po->procurement_address,
-            'other_tax' => $po->other_tax,
-            'other_charges' => $po->other_charges,
-            'checked_by' => $po->checked_by,
-            'checked_by_title' => $po->checked_by_title,
-            'budget_holder_name' => $po->budget_holder_name,
-            'budget_holder_title' => $po->budget_holder_title,
-            'supplier_acceptance_name' => $po->supplier_acceptance_name,
-            'supplier_acceptance_title' => $po->supplier_acceptance_title,
-            'terms' => $po->terms,
-            'status' => $po->status,
+            'id' => $po->getKey(),
+            'fiscal_year_id' => $po->getAttribute('fiscal_year_id'),
+            'fiscal_year' => $fiscalYear?->only(['id', 'year', 'name']),
+            'po_number' => $po->getAttribute('po_number'),
+            'purchase_request_id' => $po->getAttribute('purchase_request_id'),
+            'pr_number' => $purchaseRequest?->pr_number,
+            'requester_name' => $purchaseRequest?->requester_name,
+            'requester_email' => $purchaseRequest?->requester_email,
+            'project_id' => $purchaseRequest?->project_id,
+            'project_name' => $purchaseRequest?->project?->name,
+            'relation_no' => $purchaseRequest?->project?->relation_no,
+            'program_name' => $purchaseRequest?->project?->program?->name ?: $purchaseRequest?->requester_program,
+            'grant_name' => $purchaseRequest?->project?->grantAgreement?->agreement_name,
+            'donor_name' => $purchaseRequest?->donor_name ?: $purchaseRequest?->project?->grantAgreement?->donor?->name,
+            'vendor_id' => $po->getAttribute('vendor_id'),
+            'vendor_name' => $vendor?->name,
+            'supplier_company_name' => $po->getAttribute('supplier_company_name') ?: $vendor?->name,
+            'po_date' => $po->getAttribute('po_date')?->toDateString(),
+            'required_delivery_date' => $po->getAttribute('required_delivery_date')?->toDateString(),
+            'delivery_method' => $po->getAttribute('delivery_method'),
+            'payment_terms' => $po->getAttribute('payment_terms'),
+            'payment_method' => $po->getAttribute('payment_method'),
+            'delivery_address' => $po->getAttribute('delivery_address'),
+            'delivery_contact_name' => $po->getAttribute('delivery_contact_name'),
+            'delivery_contact_email' => $po->getAttribute('delivery_contact_email'),
+            'supplier_contact_name' => $po->getAttribute('supplier_contact_name'),
+            'supplier_email' => $po->getAttribute('supplier_email'),
+            'supplier_phone' => $po->getAttribute('supplier_phone'),
+            'supplier_fax' => $po->getAttribute('supplier_fax'),
+            'supplier_mobile' => $po->getAttribute('supplier_mobile'),
+            'supplier_address' => $po->getAttribute('supplier_address'),
+            'procurement_contact_name' => $po->getAttribute('procurement_contact_name'),
+            'procurement_contact_email' => $po->getAttribute('procurement_contact_email'),
+            'procurement_address' => $po->getAttribute('procurement_address'),
+            'other_tax' => $po->getAttribute('other_tax'),
+            'other_charges' => $po->getAttribute('other_charges'),
+            'checked_by' => $po->getAttribute('checked_by'),
+            'checked_by_title' => $po->getAttribute('checked_by_title'),
+            'budget_holder_name' => $po->getAttribute('budget_holder_name'),
+            'budget_holder_title' => $po->getAttribute('budget_holder_title'),
+            'supplier_acceptance_name' => $po->getAttribute('supplier_acceptance_name'),
+            'supplier_acceptance_title' => $po->getAttribute('supplier_acceptance_title'),
+            'terms' => $po->getAttribute('terms'),
+            'status' => $po->getAttribute('status'),
             'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('po', $po, request()->user()),
-            'subtotal_amount' => $po->subtotal_amount,
-            'total_amount' => $po->total_amount,
-            'approved_by_name' => $po->approvedBy?->name,
-            'approved_at' => $po->approved_at?->toISOString(),
-            'lines' => $po->lines->map(function ($line) use ($po) {
-                $received = $po->goodsReceipts->where('status', '!=', 'cancelled')->sum(fn ($grn) => (float) $grn->lines->where('purchase_order_line_id', $line->id)->sum('received_quantity'));
+            'subtotal_amount' => $po->getAttribute('subtotal_amount'),
+            'total_amount' => $po->getAttribute('total_amount'),
+            'approved_by_name' => $approvedBy?->name,
+            'approved_at' => $po->getAttribute('approved_at')?->toISOString(),
+            'lines' => $lines->map(function ($line) use ($purchaseRequest, $goodsReceipts) {
+                $received = $goodsReceipts->where('status', '!=', 'cancelled')->sum(fn ($grn) => (float) $grn->lines->where('purchase_order_line_id', $line->id)->sum('received_quantity'));
                 return [
                 'id' => $line->id,
                 'purchase_request_line_id' => $line->purchase_request_line_id,
@@ -1004,7 +1018,7 @@ class ProcurementFulfillmentController extends Controller
                 'budget_line' => $line->budget_line ?: $line->budgetLine?->description,
                 'account_code' => $line->purchaseRequestLine?->account_code ?: $line->budgetLine?->glAccount?->code,
                 'source_of_fund' => $line->purchaseRequestLine?->source_of_fund,
-                'pr_number' => $po->purchaseRequest?->pr_number,
+                'pr_number' => $purchaseRequest?->pr_number,
                 'pr_line_item_no' => $line->pr_line_item_no ?: ($line->purchaseRequestLine?->line_order ?: $line->line_order),
                 'item_description' => $line->item_description,
                 'unit' => $line->unit ?: $line->purchaseRequestLine?->unit,

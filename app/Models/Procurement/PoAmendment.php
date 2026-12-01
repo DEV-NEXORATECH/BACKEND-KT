@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * @property int $id
  * @property string $status
+ * @property-read \App\Models\Procurement\PurchaseOrder|null $purchaseOrder
  */
 class PoAmendment extends Model
 {

@@ -13,10 +13,55 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
  * @property int $id
+ * @property int|null $fiscal_year_id
+ * @property int|null $purchase_request_id
+ * @property int|null $rfq_id
+ * @property int|null $cba_id
+ * @property string|null $po_date
+ * @property string|null $required_delivery_date
+ * @property string|null $delivery_method
+ * @property string|null $payment_terms
+ * @property string|null $payment_method
+ * @property string|null $delivery_address
+ * @property string|null $supplier_company_name
+ * @property string|null $supplier_contact_name
+ * @property string|null $supplier_email
+ * @property string|null $supplier_phone
+ * @property string|null $supplier_fax
+ * @property string|null $supplier_mobile
+ * @property string|null $delivery_contact_name
+ * @property string|null $delivery_contact_email
+ * @property string|null $procurement_contact_name
+ * @property string|null $procurement_contact_email
+ * @property string|null $procurement_address
+ * @property string|float|null $other_tax
+ * @property string|float|null $other_charges
+ * @property string|null $checked_by
+ * @property string|null $checked_by_title
+ * @property string|null $budget_holder_name
+ * @property string|null $budget_holder_title
+ * @property string|null $supplier_acceptance_name
+ * @property string|null $supplier_acceptance_title
+ * @property string|null $contract_number
+ * @property string|null $contract_date
+ * @property string|null $terms
  * @property string $status
  * @property string $po_number
  * @property int|null $vendor_id
- * @property int|null $purchase_request_id
+ * @property int|null $approved_by
+ * @property \Illuminate\Support\Carbon|null $approved_at
+ * @property int|null $created_by
+ * @property int|null $updated_by
+ * @property int|null $deleted_by
+ * @property-read string $total_amount
+ * @property-read string $subtotal_amount
+ * @property-read \App\Models\Master\FiscalYear|null $fiscalYear
+ * @property-read \App\Models\Procurement\PurchaseRequest|null $purchaseRequest
+ * @property-read \App\Models\Master\Vendor|null $vendor
+ * @property-read \App\Models\User|null $approvedBy
+ * @property-read \Illuminate\Database\Eloquent\Collection<int, \App\Models\Procurement\PurchaseOrderLine> $lines
+ * @property-read \Illuminate\Database\Eloquent\Collection<int, \App\Models\Procurement\GoodsReceipt> $goodsReceipts
+ * @property-read \Illuminate\Database\Eloquent\Collection<int, \App\Models\Procurement\SupplierInvoice> $supplierInvoices
  */
 class PurchaseOrder extends Model
 {
