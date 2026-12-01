@@ -182,12 +182,21 @@ class ApprovalCenterController extends Controller
 
         // 2. Purchase Requests
         if (! $moduleFilter || $moduleFilter === 'pr') {
-            if ($user->hasAnyPermission(['procurement.pr.approve'])) {
-                $prs = PurchaseRequest::with(['requester', 'project', 'department'])
-                    ->where('status', 'submitted')
-                    ->latest('id')
-                    ->get()
-                    ->map(fn (PurchaseRequest $pr) => [
+            $hasPrApprovalPermission = $user->hasPermission('procurement.pr.approve');
+            $prs = PurchaseRequest::with(['requester', 'project', 'department'])
+                ->where('status', 'submitted')
+                ->latest('id')
+                ->get()
+                ->filter(function (PurchaseRequest $pr) use ($user, $hasPrApprovalPermission) {
+                    // A workflow-assigned approver may approve even when
+                    // their role does not also carry the broad PR module
+                    // permission. Users with that permission retain the
+                    // existing queue visibility.
+                    return $hasPrApprovalPermission
+                        || app(\App\Services\Approval\ApprovalWorkflowService::class)
+                            ->progressFor('procurement', $pr, $user)['can_approve'];
+                })
+                ->map(fn (PurchaseRequest $pr) => [
                         'id' => $pr->id,
                         'module' => 'pr',
                         'module_label' => 'Purchase Request',
@@ -201,9 +210,8 @@ class ApprovalCenterController extends Controller
                         'project_name' => $pr->project?->name,
                         'status' => $pr->status,
                         'created_at' => $pr->created_at?->toISOString(),
-                    ]);
-                $items = $items->concat($prs);
-            }
+                ]);
+            $items = $items->concat($prs);
         }
 
         // 3. Purchase Orders
@@ -685,6 +693,15 @@ class ApprovalCenterController extends Controller
             }
             $permission = $this->approvalPermission($item['module']);
             if (! $request->user()->hasPermission($permission)) {
+                if ($item['module'] === 'pr') {
+                    $pr = PurchaseRequest::find($item['id']);
+                    $canApproveAsAssignedApprover = $pr
+                        && app(\App\Services\Approval\ApprovalWorkflowService::class)
+                            ->progressFor('procurement', $pr, $request->user())['can_approve'];
+                    if ($canApproveAsAssignedApprover) {
+                        continue;
+                    }
+                }
                 abort(403, "Tidak memiliki permission {$permission} untuk approval {$item['module']}.");
             }
         }

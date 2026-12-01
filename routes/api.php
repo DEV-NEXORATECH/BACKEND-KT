@@ -258,8 +258,11 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('purchase-requests/{purchaseRequest}', [PurchaseRequestController::class, 'update'])->middleware('permission:procurement.pr.update');
         Route::delete('purchase-requests/{purchaseRequest}', [PurchaseRequestController::class, 'destroy'])->middleware('permission:procurement.pr.delete');
         Route::post('purchase-requests/{purchaseRequest}/submit', [PurchaseRequestController::class, 'submit'])->middleware('permission:procurement.pr.submit');
-        Route::post('purchase-requests/{purchaseRequest}/approve', [PurchaseRequestController::class, 'approve'])->middleware('permission:procurement.pr.approve');
-        Route::post('purchase-requests/{purchaseRequest}/reject', [PurchaseRequestController::class, 'reject'])->middleware('permission:procurement.pr.approve');
+        // The approval workflow assignment is the source of truth for the
+        // current approver. The controller/workflow still rejects users who
+        // are not assigned to the active approval stage.
+        Route::post('purchase-requests/{purchaseRequest}/approve', [PurchaseRequestController::class, 'approve']);
+        Route::post('purchase-requests/{purchaseRequest}/reject', [PurchaseRequestController::class, 'reject']);
         Route::post('purchase-requests/{purchaseRequest}/cancel', [PurchaseRequestController::class, 'cancel'])->middleware('permission:procurement.pr.update');
         Route::get('purchase-orders', [ProcurementFulfillmentController::class, 'purchaseOrders'])->middleware('permission:procurement.po.view');
         Route::get('purchase-orders/{purchaseOrder}', [ProcurementFulfillmentController::class, 'showPurchaseOrder'])->middleware('permission:procurement.po.view');
