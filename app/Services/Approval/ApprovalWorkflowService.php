@@ -347,12 +347,22 @@ class ApprovalWorkflowService
         $label = $this->moduleLabel($module);
         $reference = $this->entityReference($entity);
         $actionUrl = $this->approvalActionUrl($module, (int) $entity->getKey(), $level);
+        $legacyActionUrl = '/expenses-approvals/approvals?module='.rawurlencode($module).'&id='.(int) $entity->getKey().'&level='.$level;
 
         $userIds = $actions->flatMap(fn ($action) => collect($this->approversFor($action, $entity, $module))->pluck('user_id'))
             ->filter()
             ->unique();
 
         foreach ($userIds as $userId) {
+            // A resubmission can leave the legacy approval URL unread beside
+            // the canonical URL. Close that stale alert before upserting the
+            // single current approval notification.
+            Notification::query()
+                ->where('user_id', (int) $userId)
+                ->where('type', 'approval')
+                ->where('action_url', $legacyActionUrl)
+                ->whereNull('read_at')
+                ->update(['read_at' => now()]);
             Notification::query()->updateOrCreate(
                 [
                     'user_id' => (int) $userId,
