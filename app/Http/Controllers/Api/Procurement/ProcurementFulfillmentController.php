@@ -24,6 +24,7 @@ use App\Services\Budget\BudgetMonitoringService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
@@ -943,6 +944,8 @@ class ProcurementFulfillmentController extends Controller
             'purchaseRequest.project.grantAgreement:id,grant_no,agreement_name,donor_id,relation_no',
             'purchaseRequest.project.grantAgreement.donor:id,code,name',
             'vendor:id,code,name,contact_person,contact_person_title,email,phone,address',
+            'rfq:id,purchase_request_id,rfq_number',
+            'rfq.quotations.vendor:id,code,name',
             'approvedBy:id,name,email',
             'lines.purchaseRequestLine:id,purchase_request_id,budget_line_id,account_code,budget_code,source_of_fund,unit,currency,line_order',
             'lines.budgetLine:id,line_code,description,gl_account_id,currency_id',
@@ -954,6 +957,7 @@ class ProcurementFulfillmentController extends Controller
         $fiscalYear = $po->getRelationValue('fiscalYear');
         $purchaseRequest = $po->getRelationValue('purchaseRequest');
         $vendor = $po->getRelationValue('vendor');
+        $rfq = $po->getRelationValue('rfq');
         $approvedBy = $po->getRelationValue('approvedBy');
         $lines = $po->getRelationValue('lines') ?? collect();
         $goodsReceipts = $po->getRelationValue('goodsReceipts') ?? collect();
@@ -1003,12 +1007,34 @@ class ProcurementFulfillmentController extends Controller
             'supplier_acceptance_title' => $po->getAttribute('supplier_acceptance_title'),
             'terms' => $po->getAttribute('terms'),
             'status' => $po->getAttribute('status'),
-            'attachments' => $po->getAttribute('attachments') ?? [],
             'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('po', $po, request()->user()),
             'subtotal_amount' => $po->getAttribute('subtotal_amount'),
             'total_amount' => $po->getAttribute('total_amount'),
             'approved_by_name' => $approvedBy?->name,
             'approved_at' => $po->getAttribute('approved_at')?->toISOString(),
+            'quotations' => ($rfq?->quotations ?? collect())->map(function ($quotation) use ($po) {
+                $attachmentUrl = filled($quotation->attachment_path)
+                    ? url(Storage::disk('public')->url($quotation->attachment_path))
+                    : null;
+
+                return [
+                    'id' => $quotation->id,
+                    'vendor_id' => $quotation->vendor_id,
+                    'vendor_name' => $quotation->vendor?->name,
+                    'quotation_number' => $quotation->quotation_number,
+                    'quotation_date' => $quotation->quotation_date?->toDateString(),
+                    'total_amount' => $quotation->total_amount,
+                    'currency_code' => $quotation->currency_code ?: 'IDR',
+                    'technical_score' => $quotation->technical_score,
+                    'financial_score' => $quotation->financial_score,
+                    'total_score' => $quotation->total_score,
+                    'status' => $quotation->status,
+                    'is_selected' => (int) $quotation->vendor_id === (int) $po->getAttribute('vendor_id'),
+                    'attachment_name' => $quotation->attachment_name,
+                    'attachment_url' => $attachmentUrl,
+                    'has_attachment' => filled($quotation->attachment_path),
+                ];
+            })->values(),
             'lines' => $lines->map(function ($line) use ($purchaseRequest, $goodsReceipts) {
                 $received = $goodsReceipts->where('status', '!=', 'cancelled')->sum(fn ($grn) => (float) $grn->lines->where('purchase_order_line_id', $line->id)->sum('received_quantity'));
                 return [
