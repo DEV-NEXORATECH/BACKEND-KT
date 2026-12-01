@@ -440,7 +440,18 @@ class ApprovalWorkflowService
         $run = $this->runFor($module, $entity);
         if (! $run && $module !== 'journal') {
             $amount = (float) ($entity->getAttribute('total_amount') ?? $entity->getAttribute('amount') ?? $entity->getAttribute('tax_amount') ?? $entity->getAttribute('acquisition_cost') ?? 0);
-            $requiresApproval = $this->requiresApproval($module, $entity, $amount, $viewer);
+            // Super Admin may bypass approval when acting, but the configured
+            // approval chain must still be visible to users as a preview.
+            $submittedBy = $entity->getAttribute('submitted_by') ?: $entity->getAttribute('created_by');
+            $previewMatrices = $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy);
+            $requiresApproval = $previewMatrices->isNotEmpty();
+            $firstMatrix = $previewMatrices->first();
+            $configuredStage = $firstMatrix
+                ? ($firstMatrix->approver_title ?: ($firstMatrix->role?->name ?: 'Approval Level '.$firstMatrix->level))
+                : null;
+            $configuredApprovers = $firstMatrix
+                ? $this->approversFor($firstMatrix, $entity, $module)
+                : [];
 
             return [
                 'status' => 'not_started',
@@ -451,14 +462,17 @@ class ApprovalWorkflowService
                 'total_count' => 0,
                 'can_approve' => false,
                 'can_post' => false,
-                'unavailable_reason' => $requiresApproval ? 'approval_not_started' : null,
+                // A configured matrix is a valid preview state, not a missing
+                // workflow. The document still needs submit, but users should
+                // see the planned next approver instead of "No approval".
+                'unavailable_reason' => null,
                 'can_approve_reason' => $requiresApproval ? 'approval_not_started' : null,
                 'can_post_reason' => $requiresApproval ? 'approval_pending' : null,
                 'needs_approver_assignment' => false,
                 'requires_approval' => $requiresApproval,
-                'configured_stages_count' => 0,
-                'configured_stage' => null,
-                'configured_approvers' => [],
+                'configured_stages_count' => $previewMatrices->count(),
+                'configured_stage' => $configuredStage,
+                'configured_approvers' => $configuredApprovers,
                 'steps' => [],
             ];
         }
