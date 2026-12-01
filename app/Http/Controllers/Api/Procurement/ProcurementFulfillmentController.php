@@ -493,7 +493,14 @@ class ProcurementFulfillmentController extends Controller
 
     public function submitPo(Request $request, PurchaseOrder $purchaseOrder, ApprovalWorkflowService $workflow): JsonResponse
     {
-        if ($purchaseOrder->status !== 'draft') throw ValidationException::withMessages(['status' => 'Hanya PO draft yang dapat diajukan approval.']);
+        $runExists = ApprovalWorkflowRun::query()
+            ->where('module', 'po')
+            ->where('approvable_type', $purchaseOrder::class)
+            ->where('approvable_id', $purchaseOrder->id)
+            ->exists();
+        if ($purchaseOrder->status !== 'draft' && ! ($purchaseOrder->status === 'submitted' && ! $runExists)) {
+            throw ValidationException::withMessages(['status' => 'PO sudah diajukan ke Approval Matrix atau tidak dapat diajukan dari status saat ini.']);
+        }
         // The requester is the PO creator, not the approver submitting the
         // action. Using the current approver here can remove their own matrix
         // stage through the anti-self-approval rule and leave no workflow.
