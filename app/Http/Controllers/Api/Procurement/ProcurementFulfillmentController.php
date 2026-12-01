@@ -968,6 +968,7 @@ class ProcurementFulfillmentController extends Controller
             'fiscal_year' => $fiscalYear?->only(['id', 'year', 'name']),
             'po_number' => $po->getAttribute('po_number'),
             'purchase_request_id' => $po->getAttribute('purchase_request_id'),
+            'rfq_id' => $po->getAttribute('rfq_id'),
             'pr_number' => $purchaseRequest?->pr_number,
             'requester_name' => $purchaseRequest?->requester_name,
             'requester_email' => $purchaseRequest?->requester_email,
