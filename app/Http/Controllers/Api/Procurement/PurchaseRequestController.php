@@ -305,6 +305,9 @@ class PurchaseRequestController extends Controller
             ->map(fn ($lines) => round((float) $lines->sum('total_amount'), 2));
 
         foreach ($aggregated as $budgetLineId => $amount) {
+            $sourceLines = $purchaseRequest->lines
+                ->where('budget_line_id', (int) $budgetLineId)
+                ->values();
             $ownCommitted = (float) BudgetCommitment::query()
                 ->where('source_type', PurchaseRequest::class)
                 ->where('source_id', $purchaseRequest->id)
@@ -318,8 +321,31 @@ class PurchaseRequestController extends Controller
             }
             $validation = $budgetService->validate($budgetLineId, $netAmount);
             if (! $validation['allowed'] && $policies->blocksOverBudget()) {
+                $lineContext = $sourceLines->map(function ($line, $index) {
+                    $lineNumber = $line->line_order ?: $index + 1;
+                    $description = trim((string) ($line->item_description ?: 'Item tidak diisi'));
+
+                    return "Line {$lineNumber} - {$description}";
+                })->implode('; ');
+                $budgetContext = trim(implode(' - ', array_filter([
+                    $validation['line_code'] ?? null,
+                    $validation['description'] ?? null,
+                ])));
+
                 throw ValidationException::withMessages([
-                    'budget_line_id' => "Budget line {$budgetLineId}: {$validation['message']}",
+                    'budget_line_id' => sprintf(
+                        '%s. Budget line %s%s. %s Total budget: %s; sudah terpakai/terkomit: %s; nilai transaksi yang divalidasi: %s; budget tersedia sebelum transaksi: %s; kekurangan: %s; sisa setelah transaksi: %s.',
+                        $lineContext !== '' ? $lineContext : 'Line tidak diketahui',
+                        $budgetLineId,
+                        $budgetContext !== '' ? " ({$budgetContext})" : '',
+                        $validation['message'],
+                        $this->formatIdr((float) ($validation['approved_budget'] ?? 0)),
+                        $this->formatIdr((float) ($validation['total_spent'] ?? 0)),
+                        $this->formatIdr((float) ($validation['requested_amount'] ?? $netAmount)),
+                        $this->formatIdr((float) ($validation['available_before'] ?? $validation['available'] ?? 0)),
+                        $this->formatIdr((float) ($validation['shortfall'] ?? 0)),
+                        $this->formatIdr((float) ($validation['available_after'] ?? 0)),
+                    ),
                 ]);
             }
         }
@@ -416,6 +442,11 @@ class PurchaseRequestController extends Controller
             'message' => 'Purchase request berhasil dibatalkan.',
             'data' => $this->format($purchaseRequest),
         ]);
+    }
+
+    private function formatIdr(float $amount): string
+    {
+        return 'Rp '.number_format($amount, 0, ',', '.');
     }
 
     private function validatePayload(Request $request, ?PurchaseRequest $purchaseRequest = null): array

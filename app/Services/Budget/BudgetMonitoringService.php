@@ -254,31 +254,56 @@ class BudgetMonitoringService
                 ->firstWhere('budget_line_id', $budgetLineId);
         }
 
+        $requestedAmount = round($amount, 2);
+        $availableBefore = round((float) ($item['available'] ?? 0), 2);
+        $availableAfter = round($availableBefore - $requestedAmount, 2);
+        $shortfall = max(0, round($requestedAmount - $availableBefore, 2));
+        $currencyCode = $item['currency']['code'] ?? 'IDR';
+        $lineLabel = trim(implode(' - ', array_filter([
+            $item['line_code'] ?? null,
+            $item['description'] ?? null,
+        ])));
+        $amountLabel = static fn (float $value): string => $currencyCode.' '.number_format($value, 0, ',', '.');
+
         if (($item['grant_agreement']['id'] ?? null)) {
             $grant = \App\Models\Master\GrantAgreement::query()->find($item['grant_agreement']['id']);
             if ($grant && in_array($grant->status, ['closed', 'suspended'], true)) {
                 return [
                     ...$item,
-                    'requested_amount' => round($amount, 2),
-                    'available_after' => round((float) $item['available'] - $amount, 2),
+                    'requested_amount' => $requestedAmount,
+                    'available_before' => $availableBefore,
+                    'available_after' => $availableAfter,
+                    'shortfall' => $shortfall,
                     'allowed' => false,
                     'severity' => 'blocked',
-                    'message' => 'Grant sudah closed atau suspended; transaksi baru tidak diperbolehkan.',
+                    'message' => sprintf(
+                        'Grant sudah closed atau suspended; transaksi baru tidak diperbolehkan. Nilai transaksi: %s; budget tersedia: %s; kekurangan: %s.',
+                        $amountLabel($requestedAmount),
+                        $amountLabel($availableBefore),
+                        $amountLabel($shortfall),
+                    ),
                 ];
             }
         }
 
-        $availableAfter = round((float) $item['available'] - $amount, 2);
-
         return [
             ...$item,
-            'requested_amount' => round($amount, 2),
+            'requested_amount' => $requestedAmount,
+            'available_before' => $availableBefore,
             'available_after' => $availableAfter,
+            'shortfall' => $shortfall,
             'allowed' => $availableAfter >= 0,
             'severity' => $availableAfter >= 0 ? 'ok' : 'blocked',
             'message' => $availableAfter >= 0
                 ? 'Budget tersedia untuk transaksi ini.'
-                : 'Nilai transaksi melebihi available budget.',
+                : sprintf(
+                    'Nilai transaksi %s melebihi budget tersedia %s%s. Kekurangan: %s; sisa setelah transaksi: %s.',
+                    $amountLabel($requestedAmount),
+                    $amountLabel($availableBefore),
+                    $lineLabel !== '' ? ' pada '.$lineLabel : '',
+                    $amountLabel($shortfall),
+                    $amountLabel($availableAfter),
+                ),
         ];
     }
 
