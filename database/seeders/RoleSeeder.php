@@ -351,7 +351,7 @@ class RoleSeeder extends Seeder
                     'tax.view', 'tax.manage',
                     'budget.view', 'budget.validate',
                     'funding-projects.view',
-                    'procurement.pr.view', 'procurement.po.view', 'procurement.grn.view', 'procurement.invoice.view', 'procurement.invoice.match',
+                    'procurement.pr.view', 'procurement.po.view', 'procurement.po.approve', 'procurement.grn.view', 'procurement.invoice.view', 'procurement.invoice.match',
                     'ap.view', 'ap.post', 'ap.pay',
                     'ar.view', 'ar.create', 'ar.post', 'ar.receive',
                     'payments.view', 'banking.view',
