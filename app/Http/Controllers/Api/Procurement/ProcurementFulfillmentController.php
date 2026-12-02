@@ -688,6 +688,16 @@ class ProcurementFulfillmentController extends Controller
                 'procurement_route' => 'PR ini sudah memiliki PO. Untuk AUTO-01, batalkan PO yang belum diproses lalu gunakan Direct Receipt/Invoice.',
             ]);
         }
+        $existingDirectInvoice = $purchaseRequest->supplierInvoices()
+            ->whereNull('purchase_order_id')
+            ->where('status', '!=', 'cancelled')
+            ->latest('id')
+            ->first();
+        if ($existingDirectInvoice) {
+            throw ValidationException::withMessages([
+                'procurement_route' => "Direct Invoice {$existingDirectInvoice->invoice_number} untuk PR ini sudah tersedia.",
+            ]);
+        }
 
         $data = $request->validate([
             'invoice_number' => ['required', 'string', 'max:80', 'unique:supplier_invoices,invoice_number'],
@@ -943,6 +953,7 @@ class ProcurementFulfillmentController extends Controller
             'purchaseRequest.project.program:id,code,name',
             'purchaseRequest.project.grantAgreement:id,grant_no,agreement_name,donor_id,relation_no',
             'purchaseRequest.project.grantAgreement.donor:id,code,name',
+            'purchaseRequest.lines:id,purchase_request_id,item_type',
             'vendor:id,code,name,contact_person,contact_person_title,email,phone,address',
             'rfq:id,purchase_request_id,rfq_number',
             'rfq.quotations.vendor:id,code,name',
@@ -961,6 +972,7 @@ class ProcurementFulfillmentController extends Controller
         $approvedBy = $po->getRelationValue('approvedBy');
         $lines = $po->getRelationValue('lines') ?? collect();
         $goodsReceipts = $po->getRelationValue('goodsReceipts') ?? collect();
+        $fulfillmentType = $purchaseRequest?->lines?->contains(fn ($line) => in_array(strtolower((string) ($line->item_type ?: 'goods')), ['service', 'hotel'], true)) ? 'service' : 'goods';
 
         return [
             'id' => $po->getKey(),
@@ -1008,6 +1020,7 @@ class ProcurementFulfillmentController extends Controller
             'supplier_acceptance_title' => $po->getAttribute('supplier_acceptance_title'),
             'terms' => $po->getAttribute('terms'),
             'status' => $po->getAttribute('status'),
+            'fulfillment_type' => $fulfillmentType,
             'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('po', $po, request()->user()),
             'subtotal_amount' => $po->getAttribute('subtotal_amount'),
             'total_amount' => $po->getAttribute('total_amount'),

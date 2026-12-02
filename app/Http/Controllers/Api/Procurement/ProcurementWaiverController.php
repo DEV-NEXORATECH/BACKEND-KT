@@ -154,6 +154,16 @@ class ProcurementWaiverController extends Controller
             if ($purchaseRequest->procurement_route && $purchaseRequest->procurement_route !== 'waiver') {
                 throw ValidationException::withMessages(['purchase_request_id' => 'PR ini sudah menggunakan jalur procurement lain.']);
             }
+            $existingWaiver = ProcurementWaiver::query()
+                ->where('purchase_request_id', $purchaseRequest->id)
+                ->whereIn('status', ['pending', 'approved', 'completed'])
+                ->latest('id')
+                ->first();
+            if ($existingWaiver) {
+                throw ValidationException::withMessages([
+                    'purchase_request_id' => "Waiver {$existingWaiver->waiver_number} untuk PR ini sudah tersedia.",
+                ]);
+            }
             $purchaseRequest->update(['procurement_route' => 'waiver']);
         }
 

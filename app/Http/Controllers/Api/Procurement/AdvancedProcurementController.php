@@ -91,6 +91,18 @@ class AdvancedProcurementController extends Controller
             throw ValidationException::withMessages(['procurement_route' => 'PR ini sudah menggunakan jalur procurement lain.']);
         }
 
+        $existingRfq = $purchaseRequest->rfqs()
+            ->whereNotIn('status', ['cancelled'])
+            ->latest('id')
+            ->first();
+        if ($existingRfq) {
+            return response()->json([
+                'success' => true,
+                'message' => 'RFQ untuk PR ini sudah tersedia.',
+                'data' => $this->formatRfq($existingRfq->load(['purchaseRequest.lines', 'vendors', 'quotations.vendor', 'cba.selectedVendor'])),
+            ]);
+        }
+
         $data = $request->validate([
             'rfq_date' => ['required', 'date'],
             'submission_deadline' => ['nullable', 'date'],
@@ -406,6 +418,27 @@ class AdvancedProcurementController extends Controller
             throw ValidationException::withMessages(['vendor' => 'Vendor wajib dipilih sebelum PO dibuat dari CBA langsung.']);
         }
 
+        $existingPo = $pr->purchaseOrders()
+            ->where('status', '!=', 'cancelled')
+            ->latest('id')
+            ->with(['vendor:id,code,name', 'lines'])
+            ->first();
+        if ($existingPo) {
+            return response()->json([
+                'success' => true,
+                'message' => 'PO untuk PR ini sudah tersedia.',
+                'data' => [
+                    'id' => $existingPo->id,
+                    'po_number' => $existingPo->po_number,
+                    'contract_number' => $existingPo->contract_number,
+                    'vendor_name' => $existingPo->vendor?->name,
+                    'status' => $existingPo->status,
+                    'total_amount' => $existingPo->total_amount,
+                    'lines' => $existingPo->lines,
+                ],
+            ]);
+        }
+
         $po = DB::transaction(function () use ($cba, $pr, $data) {
             $po = PurchaseOrder::create([
                 'purchase_request_id' => $pr->id,
@@ -470,6 +503,28 @@ class AdvancedProcurementController extends Controller
         ]);
         $quotation = $rfq->quotations()->whereKey($data['selected_quotation_id'])->firstOrFail();
         $pr = $rfq->purchaseRequest;
+
+        $existingPo = $pr->purchaseOrders()
+            ->where('status', '!=', 'cancelled')
+            ->latest('id')
+            ->with(['vendor:id,code,name', 'lines'])
+            ->first();
+        if ($existingPo) {
+            return response()->json([
+                'success' => true,
+                'message' => 'PO untuk PR ini sudah tersedia.',
+                'data' => [
+                    'id' => $existingPo->id,
+                    'po_number' => $existingPo->po_number,
+                    'contract_number' => $existingPo->contract_number,
+                    'vendor_name' => $existingPo->vendor?->name,
+                    'status' => $existingPo->status,
+                    'total_amount' => $existingPo->total_amount,
+                    'lines' => $existingPo->lines,
+                ],
+            ]);
+        }
+
         $po = DB::transaction(function () use ($rfq, $pr, $quotation, $data) {
             $po = PurchaseOrder::create([
                 'purchase_request_id' => $pr->id,

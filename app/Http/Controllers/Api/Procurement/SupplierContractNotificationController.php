@@ -1,6 +1,7 @@
 <?php
 namespace App\Http\Controllers\Api\Procurement;
 use App\Http\Controllers\Controller;
+use App\Models\Procurement\PurchaseOrder;
 use App\Models\Procurement\SupplierContractNotification;
 use App\Services\Rbac\DataScopeService;
 use App\Services\Approval\ApprovalWorkflowService;
@@ -25,7 +26,69 @@ class SupplierContractNotificationController extends Controller
     }
     public function show(SupplierContractNotification $supplierContractNotification): JsonResponse { $item = $supplierContractNotification->load(['vendor:id,code,name','purchaseRequest:id,pr_number','purchaseOrder:id,po_number']); $item->setAttribute('approval_progress', app(ApprovalWorkflowService::class)->progressFor('scn', $item, request()->user())); return response()->json(['success'=>true,'data'=>$item]); }
     public function update(Request $request, SupplierContractNotification $supplierContractNotification): JsonResponse { if ($supplierContractNotification->status !== 'draft') throw ValidationException::withMessages(['status'=>'SCN hanya dapat diubah saat draft.']); $data=$request->validate(['notification_date'=>['sometimes','date'],'completion_date'=>['nullable','date'],'subject'=>['sometimes','string','max:200'],'notes'=>['nullable','string'],'supplier_reference_number'=>['nullable','string','max:100'],'receiving_location'=>['nullable','string','max:255'],'donor_name'=>['nullable','string','max:255'],'remarks'=>['nullable','string'],'acceptable_for_payment'=>['nullable','boolean'],'receipt_by_name'=>['nullable','string','max:255'],'receipt_by_position'=>['nullable','string','max:255'],'requester_name'=>['nullable','string','max:255'],'requester_position'=>['nullable','string','max:255'],'service_lines'=>['nullable','array']]); $supplierContractNotification->update($data); return response()->json(['success'=>true,'message'=>'SCN berhasil diperbarui.','data'=>$supplierContractNotification->fresh(['vendor:id,code,name','purchaseRequest:id,pr_number','purchaseOrder:id,po_number'])]); }
-    public function store(Request $request): JsonResponse { $data = $request->validate(['purchase_request_id' => ['nullable','integer','exists:purchase_requests,id'], 'purchase_order_id' => ['nullable','integer','exists:purchase_orders,id'], 'vendor_id' => ['nullable','integer','exists:vendors,id'], 'notification_date' => ['required','date'], 'completion_date' => ['nullable','date'], 'supplier_reference_number' => ['nullable','string','max:100'], 'receiving_location' => ['nullable','string','max:255'], 'donor_name' => ['nullable','string','max:255'], 'subject' => ['required','string','max:200'], 'notes' => ['nullable','string'], 'remarks' => ['nullable','string'], 'acceptable_for_payment' => ['nullable','boolean'], 'receipt_by_name' => ['nullable','string','max:255'], 'receipt_by_position' => ['nullable','string','max:255'], 'requester_name' => ['nullable','string','max:255'], 'requester_position' => ['nullable','string','max:255'], 'service_lines' => ['nullable','array']]); $item = SupplierContractNotification::create([...$data, 'scn_number' => 'SCN-'.now()->format('YmdHis').'-'.random_int(100,999), 'created_by' => $request->user()->id]); return response()->json(['success'=>true,'message'=>'Services Completion Note berhasil dibuat.','data'=>$item->load(['vendor:id,code,name','purchaseRequest:id,pr_number','purchaseOrder:id,po_number'])], Response::HTTP_CREATED); }
+    public function store(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'purchase_request_id' => ['nullable', 'integer', 'exists:purchase_requests,id'],
+            'purchase_order_id' => ['nullable', 'integer', 'exists:purchase_orders,id'],
+            'vendor_id' => ['nullable', 'integer', 'exists:vendors,id'],
+            'notification_date' => ['required', 'date'],
+            'completion_date' => ['nullable', 'date'],
+            'supplier_reference_number' => ['nullable', 'string', 'max:100'],
+            'receiving_location' => ['nullable', 'string', 'max:255'],
+            'donor_name' => ['nullable', 'string', 'max:255'],
+            'subject' => ['required', 'string', 'max:200'],
+            'notes' => ['nullable', 'string'],
+            'remarks' => ['nullable', 'string'],
+            'acceptable_for_payment' => ['nullable', 'boolean'],
+            'receipt_by_name' => ['nullable', 'string', 'max:255'],
+            'receipt_by_position' => ['nullable', 'string', 'max:255'],
+            'requester_name' => ['nullable', 'string', 'max:255'],
+            'requester_position' => ['nullable', 'string', 'max:255'],
+            'service_lines' => ['nullable', 'array'],
+        ]);
+
+        if (! empty($data['purchase_order_id'])) {
+            $purchaseOrder = PurchaseOrder::with('purchaseRequest.lines')->findOrFail($data['purchase_order_id']);
+            if ($purchaseOrder->status !== 'approved') {
+                throw ValidationException::withMessages(['purchase_order_id' => 'SCN hanya dapat dibuat dari PO approved.']);
+            }
+            $hasServiceLine = $purchaseOrder->purchaseRequest?->lines?->contains(
+                fn ($line) => in_array(strtolower((string) ($line->item_type ?: 'goods')), ['service', 'hotel'], true),
+            );
+            if (! $hasServiceLine) {
+                throw ValidationException::withMessages(['purchase_order_id' => 'PO barang harus menggunakan GRN, bukan SCN.']);
+            }
+        }
+
+        $existing = null;
+        if (! empty($data['purchase_order_id']) || ! empty($data['purchase_request_id'])) {
+            $existingQuery = SupplierContractNotification::query()
+                ->whereNotIn('status', ['cancelled']);
+            if (! empty($data['purchase_order_id'])) {
+                $existingQuery->where('purchase_order_id', $data['purchase_order_id']);
+            } else {
+                $existingQuery->where('purchase_request_id', $data['purchase_request_id']);
+            }
+            $existing = $existingQuery->latest('id')->first();
+        }
+        if ($existing) {
+            throw ValidationException::withMessages([
+                'purchase_order_id' => "SCN {$existing->scn_number} untuk dokumen ini sudah tersedia.",
+            ]);
+        }
+
+        $item = SupplierContractNotification::create([
+            ...$data,
+            'scn_number' => 'SCN-'.now()->format('YmdHis').'-'.random_int(100, 999),
+            'created_by' => $request->user()->id,
+        ]);
+        return response()->json([
+            'success' => true,
+            'message' => 'Services Completion Note berhasil dibuat.',
+            'data' => $item->load(['vendor:id,code,name', 'purchaseRequest:id,pr_number', 'purchaseOrder:id,po_number']),
+        ], Response::HTTP_CREATED);
+    }
     public function submit(Request $request, SupplierContractNotification $supplierContractNotification, ApprovalWorkflowService $workflow): JsonResponse {
         if ($supplierContractNotification->status !== 'draft') throw ValidationException::withMessages(['status' => 'SCN hanya dapat diajukan dari draft.']);
         $run = $workflow->start('scn', $supplierContractNotification, $this->approvalAmount($supplierContractNotification), $request->user()->id);
