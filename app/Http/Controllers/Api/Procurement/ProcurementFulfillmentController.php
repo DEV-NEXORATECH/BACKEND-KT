@@ -584,7 +584,8 @@ class ProcurementFulfillmentController extends Controller
                 'receipt_date' => $data['receipt_date'],
                 'supplier_waybill_number' => $data['supplier_waybill_number'] ?? null,
                 'receiving_location' => $data['receiving_location'] ?? null,
-                'donor_name' => $data['donor_name'] ?? null,
+                // Donor is the funding source from the PR, not the supplier sending the goods.
+                'donor_name' => $purchaseOrder->purchaseRequest?->donor_name,
                 'acceptable_for_payment' => $data['acceptable_for_payment'] ?? true,
                 'remarks' => $data['remarks'] ?? null,
                 'receipt_by_name' => $data['receipt_by_name'] ?? null,
