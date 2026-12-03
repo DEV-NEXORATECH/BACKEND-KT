@@ -25,7 +25,7 @@ class AdvancedProcurementController extends Controller
             $amount <= 2000000 => ['process' => 'direct_po', 'min_quotes' => 0, 'requires_cba' => false],
             $amount <= 10000000 => ['process' => 'rfq', 'min_quotes' => 1, 'requires_cba' => false],
             $amount <= 50000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => false],
-            $amount <= 150000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => true],
+            $amount <= 150000000 => ['process' => 'limited_tender', 'min_quotes' => 5, 'requires_cba' => true],
             $amount <= 250000000 => ['process' => 'limited_tender', 'min_quotes' => 5, 'requires_cba' => true],
             default => ['process' => 'open_tender', 'min_quotes' => 5, 'requires_cba' => true, 'tender_committee_size' => 5],
         };

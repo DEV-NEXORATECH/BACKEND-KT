@@ -678,8 +678,9 @@ class PurchaseRequestController extends Controller
             $route = 'limited_tender_three_quotations';
             $requirement = 'Purchase Request · Minimum 3 Vendor Quotations · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
         } elseif ($total <= 150000000) {
-            $route = 'rfq_three_quotations_cba';
+            $route = 'rfq_five_quotations_cba';
             $requirement = 'Purchase Request · Minimum 3 Vendor Quotations · CBA · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
+            $requirement = str_replace('Minimum 3', 'Minimum 5', $requirement);
         } elseif ($total <= 250000000) {
             $route = 'rfq_five_quotations_cba';
             $requirement = 'Purchase Request · Minimum 5 Vendor Quotations · CBA · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
@@ -692,7 +693,7 @@ class PurchaseRequestController extends Controller
             'item_types' => $types,
             'total_amount' => $total,
             'route' => $route,
-            'requires_cba' => in_array($route, ['rfq_three_quotations_cba', 'rfq_five_quotations_cba', 'open_tender_cba'], true),
+            'requires_cba' => in_array($route, ['rfq_five_quotations_cba', 'open_tender_cba'], true),
             'requirement' => $requirement,
             'fulfillment' => $fulfillment,
         ];
