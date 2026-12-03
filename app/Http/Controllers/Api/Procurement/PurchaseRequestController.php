@@ -4,8 +4,15 @@ namespace App\Http\Controllers\Api\Procurement;
 
 use App\Http\Controllers\Controller;
 use App\Models\Budget\BudgetCommitment;
+use App\Models\Procurement\ComparativeBidAnalysis;
+use App\Models\Procurement\GoodsReceipt;
+use App\Models\Procurement\ProcurementWaiver;
 use App\Models\Procurement\PurchaseRequest;
+use App\Models\Procurement\PurchaseOrder;
+use App\Models\Procurement\Rfq;
 use App\Models\Procurement\SupplierInvoice;
+use App\Models\Procurement\SupplierContractNotification;
+use App\Models\Procurement\VendorQuotation;
 use App\Models\Master\ProcurementItem;
 use App\Models\Master\BudgetLine;
 use App\Models\Master\Project;
@@ -428,6 +435,97 @@ class PurchaseRequestController extends Controller
         }
 
         $purchaseRequest = DB::transaction(function () use ($purchaseRequest) {
+            $rfqIds = $purchaseRequest->rfqs()->pluck('id');
+            $vendorQuotations = collect();
+            if ($rfqIds->isNotEmpty()) {
+                $vendorQuotations = VendorQuotation::query()
+                    ->whereIn('rfq_id', $rfqIds)
+                    ->where('status', '!=', 'rejected')
+                    ->get();
+            }
+            $cbaQuery = ComparativeBidAnalysis::query()->where(function ($query) use ($purchaseRequest, $rfqIds) {
+                $query->where('purchase_request_id', $purchaseRequest->id);
+                if ($rfqIds->isNotEmpty()) {
+                    $query->orWhereIn('rfq_id', $rfqIds);
+                }
+            });
+            $cbas = $cbaQuery->get();
+            $cbaIds = $cbas->modelKeys();
+
+            $purchaseOrders = PurchaseOrder::query()
+                ->where(function ($query) use ($purchaseRequest, $rfqIds, $cbaIds) {
+                    $query->where('purchase_request_id', $purchaseRequest->id);
+                    if ($rfqIds->isNotEmpty()) {
+                        $query->orWhereIn('rfq_id', $rfqIds);
+                    }
+                    if ($cbaIds) {
+                        $query->orWhereIn('cba_id', $cbaIds);
+                    }
+                })
+                ->get();
+            $purchaseOrderIds = $purchaseOrders->modelKeys();
+
+            $goodsReceipts = collect();
+            if ($purchaseOrderIds) {
+                $goodsReceipts = GoodsReceipt::query()
+                    ->whereIn('purchase_order_id', $purchaseOrderIds)
+                    ->where('status', '!=', 'cancelled')
+                    ->get();
+            }
+            $goodsReceiptIds = $goodsReceipts->modelKeys();
+
+            $supplierInvoices = SupplierInvoice::query()
+                ->where(function ($query) use ($purchaseRequest, $purchaseOrderIds, $goodsReceiptIds) {
+                    $query->where('purchase_request_id', $purchaseRequest->id);
+                    if ($purchaseOrderIds) {
+                        $query->orWhereIn('purchase_order_id', $purchaseOrderIds);
+                    }
+                    if ($goodsReceiptIds) {
+                        $query->orWhereIn('goods_receipt_id', $goodsReceiptIds);
+                    }
+                })
+                ->where('status', '!=', 'cancelled')
+                ->get();
+
+            $protectedInvoice = $supplierInvoices->first(function (SupplierInvoice $invoice) {
+                return in_array($invoice->status, ['posted', 'paid'], true) || $invoice->payments()->exists();
+            });
+            if ($protectedInvoice) {
+                throw ValidationException::withMessages([
+                    'status' => "PR tidak dapat dibatalkan karena invoice {$protectedInvoice->invoice_number} sudah diposting/dibayar.",
+                ]);
+            }
+
+            $purchaseRequest->waivers()
+                ->where('status', '!=', 'cancelled')
+                ->get()
+                ->each(fn (ProcurementWaiver $waiver) => $waiver->update(['status' => 'cancelled']));
+            SupplierContractNotification::query()
+                ->where(function ($query) use ($purchaseRequest, $purchaseOrderIds) {
+                    $query->where('purchase_request_id', $purchaseRequest->id);
+                    if ($purchaseOrderIds) {
+                        $query->orWhereIn('purchase_order_id', $purchaseOrderIds);
+                    }
+                })
+                ->where('status', '!=', 'cancelled')
+                ->get()
+                ->each(fn (SupplierContractNotification $scn) => $scn->update(['status' => 'cancelled']));
+            $supplierInvoices->each(fn (SupplierInvoice $invoice) => $invoice->update(['status' => 'cancelled']));
+            $goodsReceipts->each(fn (GoodsReceipt $receipt) => $receipt->update(['status' => 'cancelled']));
+            $purchaseOrders->each(fn (PurchaseOrder $order) => $order->update(['status' => 'cancelled']));
+            $purchaseRequest->rfqs()
+                ->where('status', '!=', 'cancelled')
+                ->get()
+                ->each(fn (Rfq $rfq) => $rfq->update(['status' => 'cancelled']));
+            $vendorQuotations->each(fn (VendorQuotation $quotation) => $quotation->update(['status' => 'rejected']));
+            $cbas->each(function (ComparativeBidAnalysis $cba) {
+                $remarks = trim((string) $cba->remarks);
+                if (! str_contains($remarks, 'PR dibatalkan')) {
+                    $remarks = trim($remarks."\nPR dibatalkan; CBA ditutup otomatis.");
+                }
+                $cba->update(['status' => 'rejected', 'remarks' => $remarks]);
+            });
+
             $purchaseRequest->update([
                 'status' => 'cancelled',
                 'decision_notes' => request('notes'),
@@ -439,7 +537,7 @@ class PurchaseRequestController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Purchase request berhasil dibatalkan.',
+            'message' => 'Purchase request dan seluruh proses procurement terkait berhasil dibatalkan.',
             'data' => $this->format($purchaseRequest),
         ]);
     }

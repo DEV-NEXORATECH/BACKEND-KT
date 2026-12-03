@@ -302,6 +302,27 @@ class AdvancedProcurementController extends Controller
             'bid_comparison' => ['nullable', 'array'],
         ]);
 
+        $panelistNames = array_values(array_filter(array_map(
+            fn ($index) => $data["panelist_{$index}_name"] ?? null,
+            range(1, 5),
+        )));
+        if (count($panelistNames) !== count(array_unique($panelistNames))) {
+            throw ValidationException::withMessages(['panelist_1_name' => 'Panelis tidak boleh sama.']);
+        }
+        $panelistCount = (int) ($policy['tender_committee_size'] ?? count($panelistNames));
+        for ($index = 1; $index <= max(1, $panelistCount); $index++) {
+            if (empty($data["panelist_{$index}_name"])) {
+                throw ValidationException::withMessages([
+                    "panelist_{$index}_name" => 'Semua panelis yang ditampilkan wajib dipilih.',
+                ]);
+            }
+        }
+        $this->validatePanelistEvaluations(
+            $data['bid_comparison'] ?? [],
+            $rfq->quotations()->pluck('id')->all(),
+            max(1, $panelistCount),
+        );
+
         $quotation = VendorQuotation::where('rfq_id', $rfq->id)->findOrFail($data['selected_quotation_id']);
 
         $cba = DB::transaction(function () use ($rfq, $quotation, $data) {
@@ -671,6 +692,28 @@ class AdvancedProcurementController extends Controller
             'status' => $cba->status,
             'approval_progress' => app(\App\Services\Approval\ApprovalWorkflowService::class)->progressFor('cba', $cba, request()->user()),
         ];
+    }
+
+    private function validatePanelistEvaluations(array $comparison, array $quotationIds, int $panelistCount): void
+    {
+        foreach (range(1, $panelistCount) as $panelistNumber) {
+            foreach ($quotationIds as $quotationId) {
+                $bidder = is_array($comparison[$quotationId] ?? null) ? $comparison[$quotationId] : [];
+                $panelistScores = is_array($bidder['panelist_scores'] ?? null) ? $bidder['panelist_scores'] : [];
+                $score = $panelistScores[$panelistNumber] ?? null;
+                $technical = $score['technical_score'] ?? null;
+                $financial = $score['financial_score'] ?? null;
+                if (! is_array($score)
+                    || $technical === null || $technical === ''
+                    || $financial === null || $financial === ''
+                    || (float) $technical < 0 || (float) $technical > 100
+                    || (float) $financial < 0 || (float) $financial > 100) {
+                    throw ValidationException::withMessages([
+                        'bid_comparison' => 'Lengkapi nilai Technical dan Financial panelis untuk semua quotation (0–100).',
+                    ]);
+                }
+            }
+        }
     }
 
     private function nextRfqNumber(): string
