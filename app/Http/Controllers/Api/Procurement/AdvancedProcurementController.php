@@ -25,7 +25,7 @@ class AdvancedProcurementController extends Controller
             $amount <= 2000000 => ['process' => 'direct_po', 'min_quotes' => 0, 'requires_cba' => false],
             $amount <= 10000000 => ['process' => 'rfq', 'min_quotes' => 1, 'requires_cba' => false],
             $amount <= 50000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => false],
-            $amount <= 150000000 => ['process' => 'limited_tender', 'min_quotes' => 5, 'requires_cba' => true],
+            $amount <= 150000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => true],
             $amount <= 250000000 => ['process' => 'limited_tender', 'min_quotes' => 5, 'requires_cba' => true],
             default => ['process' => 'open_tender', 'min_quotes' => 5, 'requires_cba' => true, 'tender_committee_size' => 5],
         };
@@ -351,8 +351,14 @@ class AdvancedProcurementController extends Controller
             throw ValidationException::withMessages(['status' => 'Nilai PR ini tidak memerlukan CBA.']);
         }
 
-        if ($purchaseRequest->procurement_route !== 'rfq' || ! $purchaseRequest->rfqs()->whereHas('quotations')->exists()) {
-            throw ValidationException::withMessages(['status' => 'CBA hanya dapat dibuat setelah RFQ dan quotation vendor tersedia.']);
+        $policy = $this->procurementThreshold((float) $purchaseRequest->total_amount);
+        $rfq = $purchaseRequest->rfqs()
+            ->where('status', '!=', 'cancelled')
+            ->withCount('quotations')
+            ->latest('id')
+            ->first();
+        if ($purchaseRequest->procurement_route !== 'rfq' || ! $rfq || $rfq->quotations_count < $policy['min_quotes']) {
+            throw ValidationException::withMessages(['status' => "CBA hanya dapat dibuat setelah minimal {$policy['min_quotes']} quotation vendor tersedia."]);
         }
 
         $data = $request->validate([
