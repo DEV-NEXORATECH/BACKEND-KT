@@ -269,6 +269,7 @@ class AdvancedProcurementController extends Controller
                 'quotations' => "CBA membutuhkan minimal {$policy['min_quotes']} quotation yang tercatat.",
             ]);
         }
+        $existingCba = $rfq->cba()->first();
         if (($policy['tender_committee_size'] ?? 0) === 5) {
             $request->validate([
                 'panelist_1_name' => ['required', 'string', 'max:120'],
@@ -281,8 +282,8 @@ class AdvancedProcurementController extends Controller
         $data = $request->validate([
             'analysis_date' => ['required', 'date'],
             'selected_vendor_id' => ['nullable', 'integer', 'exists:vendors,id'],
-            'selected_quotation_id' => ['required', 'integer', 'exists:vendor_quotations,id'],
-            'selection_reason' => ['required', 'string'],
+            'selected_quotation_id' => ['nullable', 'integer', 'exists:vendor_quotations,id'],
+            'selection_reason' => ['nullable', 'string'],
             'remarks' => ['nullable', 'string'],
             'bidding_results' => ['nullable', 'string'],
             'prepared_by' => ['nullable', 'string', 'max:120'],
@@ -317,27 +318,41 @@ class AdvancedProcurementController extends Controller
                 ]);
             }
         }
-        $this->validatePanelistEvaluations(
-            $data['bid_comparison'] ?? [],
-            $rfq->quotations()->pluck('id')->all(),
-            max(1, $panelistCount),
-        );
-
-        $quotation = VendorQuotation::where('rfq_id', $rfq->id)->findOrFail($data['selected_quotation_id']);
+        $quotation = null;
+        if (! empty($data['selected_quotation_id'])) {
+            if (! $existingCba) {
+                throw ValidationException::withMessages(['status' => 'Simpan penugasan panelis terlebih dahulu. Nilai hanya diisi melalui akun panelis.']);
+            }
+            $data['bid_comparison'] = $existingCba->bid_comparison ?? [];
+            foreach (range(1, 5) as $index) {
+                $data["panelist_{$index}_name"] = $existingCba["panelist_{$index}_name"];
+            }
+            if (blank($data['selection_reason'] ?? null)) {
+                throw ValidationException::withMessages(['selection_reason' => 'Alasan pemilihan wajib diisi saat menentukan pemenang.']);
+            }
+            $this->validatePanelistEvaluations(
+                $data['bid_comparison'] ?? [],
+                $rfq->quotations()->pluck('id')->all(),
+                max(1, $panelistCount),
+            );
+            $quotation = VendorQuotation::where('rfq_id', $rfq->id)->findOrFail($data['selected_quotation_id']);
+        }
 
         $cba = DB::transaction(function () use ($rfq, $quotation, $data) {
-            VendorQuotation::where('rfq_id', $rfq->id)->update(['status' => 'evaluated']);
-            $quotation->update(['status' => 'selected']);
-            $rfq->update(['status' => 'closed']);
+            if ($quotation) {
+                VendorQuotation::where('rfq_id', $rfq->id)->update(['status' => 'evaluated']);
+                $quotation->update(['status' => 'selected']);
+                $rfq->update(['status' => 'closed']);
+            }
 
             return ComparativeBidAnalysis::updateOrCreate(
                 ['rfq_id' => $rfq->id],
                 [
                     'cba_number' => $rfq->cba?->cba_number ?? $this->nextCbaNumber(),
                     'analysis_date' => $data['analysis_date'],
-                    'selected_vendor_id' => $quotation->vendor_id,
-                    'selected_quotation_id' => $quotation->id,
-                    'selection_reason' => $data['selection_reason'],
+                    'selected_vendor_id' => $quotation?->vendor_id,
+                    'selected_quotation_id' => $quotation?->id,
+                    'selection_reason' => $data['selection_reason'] ?? null,
                     'remarks' => $data['remarks'] ?? null,
                     'bidding_results' => $data['bidding_results'] ?? null,
                     'prepared_by' => $data['prepared_by'] ?? null,
@@ -361,6 +376,68 @@ class AdvancedProcurementController extends Controller
         });
 
         return response()->json(['success' => true, 'message' => 'CBA berhasil dibuat.', 'data' => $this->formatCba($cba)], Response::HTTP_CREATED);
+    }
+
+    public function savePanelistScores(Request $request, ComparativeBidAnalysis $cba): JsonResponse
+    {
+        if ($cba->status !== 'draft') {
+            throw ValidationException::withMessages(['status' => 'Penilaian hanya dapat diisi pada CBA draft.']);
+        }
+
+        $data = $request->validate([
+            'panelist_number' => ['required', 'integer', 'min:1', 'max:5'],
+            'scores' => ['required', 'array', 'min:1'],
+        ]);
+
+        $user = $request->user()->loadMissing('employee');
+        $panelistNumber = (int) $data['panelist_number'];
+        $assignedName = trim((string) ($cba->{'panelist_'.$panelistNumber.'_name'} ?? ''));
+        $currentName = trim((string) ($user->employee?->name ?: $user->name));
+        if ($assignedName === '' || strcasecmp($assignedName, $currentName) !== 0) {
+            abort(403, 'Hanya panelis yang ditugaskan yang dapat mengisi penilaian ini.');
+        }
+
+        $rfq = $cba->loadMissing('rfq')->rfq;
+        if (! $rfq) {
+            throw ValidationException::withMessages(['cba' => 'CBA ini belum terhubung ke RFQ vendor.']);
+        }
+
+        $quotationIds = $rfq->quotations()->pluck('id')->map(fn ($id) => (string) $id)->all();
+        $comparison = is_array($cba->bid_comparison) ? $cba->bid_comparison : [];
+        foreach ($data['scores'] as $quotationId => $score) {
+            if (! in_array((string) $quotationId, $quotationIds, true) || ! is_array($score)) {
+                throw ValidationException::withMessages(['scores' => 'Quotation penilaian tidak valid untuk RFQ ini.']);
+            }
+
+            $technical = $score['technical_score'] ?? null;
+            $financial = $score['financial_score'] ?? null;
+            if (! is_numeric($technical) || ! is_numeric($financial)
+                || (float) $technical < 0 || (float) $technical > 100
+                || (float) $financial < 0 || (float) $financial > 100) {
+                throw ValidationException::withMessages(['scores' => 'Nilai Technical dan Financial harus di antara 0 sampai 100.']);
+            }
+
+            $quotationKey = (string) $quotationId;
+            $bidder = is_array($comparison[$quotationKey] ?? null) ? $comparison[$quotationKey] : [];
+            $panelistScores = is_array($bidder['panelist_scores'] ?? null) ? $bidder['panelist_scores'] : [];
+            $panelistScores[(string) $panelistNumber] = [
+                'technical_score' => (float) $technical,
+                'financial_score' => (float) $financial,
+            ];
+            $bidder['panelist_scores'] = $panelistScores;
+            $comparison[$quotationKey] = $bidder;
+        }
+
+        $cba->update([
+            'bid_comparison' => $comparison,
+            'updated_by' => $user->id,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Penilaian panelis berhasil disimpan.',
+            'data' => $this->formatCba($cba->fresh(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation'])),
+        ]);
     }
 
     public function createCbaFromPurchaseRequest(PurchaseRequest $purchaseRequest, Request $request): JsonResponse
