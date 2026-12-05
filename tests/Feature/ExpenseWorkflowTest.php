@@ -9,6 +9,7 @@ use App\Models\Master\BudgetLine;
 use App\Models\Master\ChartOfAccount;
 use App\Models\Master\Currency;
 use App\Models\Master\ExpenseCategory;
+use App\Models\Master\FiscalYear;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
@@ -108,6 +109,63 @@ class ExpenseWorkflowTest extends TestCase
         $this->assertDatabaseHas('payments', ['expense_request_id' => $expenseId, 'exchange_rate' => 15300, 'converted_amount' => 1530000, 'fx_gain_loss' => 1529900]);
         $journalId = \App\Models\Finance\Payment::where('expense_request_id', $expenseId)->value('journal_id');
         $this->assertSame((float) \App\Models\Accounting\JournalLine::where('journal_id', $journalId)->sum('debit'), (float) \App\Models\Accounting\JournalLine::where('journal_id', $journalId)->sum('credit'));
+    }
+
+    public function test_expense_request_can_use_non_active_fiscal_year_budget_line_without_404(): void
+    {
+        Storage::fake('local');
+        [$user, $budgetLine, $category] = $this->fixture();
+
+        $fy2025 = FiscalYear::create([
+            'year' => 2025,
+            'name' => 'FY 2025',
+            'start_date' => '2025-01-01',
+            'end_date' => '2025-12-31',
+            'is_active' => false,
+            'is_closed' => false,
+        ]);
+        FiscalYear::create([
+            'year' => 2026,
+            'name' => 'FY 2026',
+            'start_date' => '2026-01-01',
+            'end_date' => '2026-12-31',
+            'is_active' => true,
+            'is_closed' => false,
+        ]);
+
+        // Place the budget line in FY 2025 while FY 2026 is the active fiscal year.
+        $budgetLine->update([
+            'fiscal_year_id' => $fy2025->id,
+            'line_code' => 'BL-FOREST-2025-1',
+        ]);
+
+        $response = $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/expenses/requests', [
+                'expense_type' => 'reimbursement',
+                'request_date' => '2025-02-06',
+                'currency_code' => 'IDR',
+                'description' => 'Cross fiscal year expense test',
+                'lines' => [[
+                    'expense_category_id' => $category->id,
+                    'budget_line_id' => $budgetLine->id,
+                    'description' => 'Field transport',
+                    'amount' => 150000,
+                ]],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.fiscal_year_id', $fy2025->id)
+            ->assertJsonPath('data.lines.0.budget_line_code', 'BL-FOREST-2025-1');
+
+        $expenseId = $response->json('data.id');
+
+        // Follow-up route-bound actions must also succeed without sending fiscal_year_id=2025.
+        $this->post("/api/v1/expenses/requests/{$expenseId}/attachments", [
+            'file' => UploadedFile::fake()->create('receipt.pdf', 50, 'application/pdf'),
+        ])->assertCreated();
+
+        $this->postJson("/api/v1/expenses/requests/{$expenseId}/submit")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'submitted');
     }
 
     private function fixture(): array

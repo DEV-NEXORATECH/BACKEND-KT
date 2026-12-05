@@ -17,6 +17,7 @@ use App\Models\ApprovalWorkflowRun;
 use App\Models\Master\ChartOfAccount;
 use App\Models\Master\BudgetLine;
 use App\Models\Master\ExpenseCategory;
+use App\Models\Master\FiscalYear;
 use App\Models\Master\HolidayCalendar;
 use App\Services\Accounting\AccountingPeriodService;
 use App\Services\Budget\BudgetMonitoringService;
@@ -464,7 +465,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
 
         if ($expenseRequest->expense_type === 'loan') {
             $loanReceivable = $this->loanReceivableAccount();
-            $payableAccount = ChartOfAccount::where('account_type', 'liability')->where('is_header', false)->first();
+            $payableAccount = ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('account_type', 'liability')->where('is_header', false)->first();
             if (! $loanReceivable || ! $payableAccount) throw ValidationException::withMessages(['account' => 'Employee Loan Receivable and payable COA must be configured before posting a loan.']);
             $journal = DB::transaction(function () use ($expenseRequest, $loanReceivable, $payableAccount) {
                 $journal = Journal::create(['fiscal_year_id' => $expenseRequest->fiscal_year_id, 'journal_number' => 'LOAN-'.now()->format('YmdHis').'-'.random_int(100, 999), 'journal_date' => $expenseRequest->request_date, 'journal_type' => 'accrual', 'reference' => $expenseRequest->voucher_number ?: $expenseRequest->request_number, 'description' => 'Employee loan '.$expenseRequest->request_number, 'status' => 'posted', 'posted_by' => request()->user()->id, 'posted_at' => now(), 'source_type' => 'employee_loan', 'source_id' => $expenseRequest->id]);
@@ -476,7 +477,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
             return response()->json(['success' => true, 'message' => 'Loan posted to Employee Loan Receivable.', 'data' => $this->format($expenseRequest->fresh($this->with))]);
         }
 
-        $payable = ChartOfAccount::where('account_type', 'liability')->where('is_header', false)->first();
+        $payable = ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('account_type', 'liability')->where('is_header', false)->first();
         if (! $payable) {
             throw ValidationException::withMessages(['account' => 'A liability/payable CoA is not configured.']);
         }
@@ -516,7 +517,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
                 $account = $line->glAccount
                     ?? $line->budgetLine?->glAccount
                     ?? $line->expenseCategory?->defaultGlAccount
-                    ?? ChartOfAccount::where('account_type', 'expense')->where('is_header', false)->first();
+                    ?? ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('account_type', 'expense')->where('is_header', false)->first();
                 if (! $account) {
                     throw ValidationException::withMessages(['account' => 'An expense CoA is not configured.']);
                 }
@@ -609,13 +610,13 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
             throw ValidationException::withMessages(['amount' => 'Payment exceeds the outstanding expense amount.']);
         }
 
-        $bank = BankAccount::findOrFail($data['bank_account_id']);
+        $bank = BankAccount::withoutGlobalScope('fiscal_year_context')->findOrFail($data['bank_account_id']);
         $bankGlAccountId = $bank->resolveGlAccountId($expenseRequest->project_id, $data['payment_date'], $expenseRequest->fiscal_year_id);
         if (! $bankGlAccountId) {
             throw ValidationException::withMessages(['bank_account_id' => 'The bank account is not linked to a GL account.']);
         }
         $isCashAdvance = $expenseRequest->expense_type === 'cash_advance';
-        $payable = $isCashAdvance ? $this->staffAdvanceAccount() : ChartOfAccount::where('account_type', 'liability')->where('is_header', false)->first();
+        $payable = $isCashAdvance ? $this->staffAdvanceAccount() : ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('account_type', 'liability')->where('is_header', false)->first();
         if (! $payable) {
             throw ValidationException::withMessages(['account' => 'A liability/payable CoA is not configured.']);
         }
@@ -626,7 +627,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
             $functionalAmount = round((float) $data['amount'] * $paymentRate, 2);
             $requestFunctionalAmount = round((float) $data['amount'] * $requestRate, 2);
             $fxGainLoss = round($functionalAmount - $requestFunctionalAmount, 2);
-            $fxAccount = $fxGainLoss > 0 ? ChartOfAccount::where('code', 'FX-LOSS')->first() : ChartOfAccount::where('code', 'FX-GAIN')->first();
+            $fxAccount = $fxGainLoss > 0 ? ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('code', 'FX-LOSS')->first() : ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('code', 'FX-GAIN')->first();
             $journal = Journal::create([
                 'fiscal_year_id' => $expenseRequest->fiscal_year_id,
                 'journal_number' => 'EXPPAY-'.now()->format('YmdHis').'-'.random_int(100, 999),
@@ -754,14 +755,14 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
                     : round($deltaActual * ((float) $line->amount / $total), 2);
                 $amount = min($amount, $remaining);
                 if ($amount <= 0) continue;
-                $account = $line->budgetLine?->glAccount ?? $line->expenseCategory?->defaultGlAccount ?? ChartOfAccount::where('account_type', 'expense')->where('is_header', false)->first();
+                $account = $line->budgetLine?->glAccount ?? $line->expenseCategory?->defaultGlAccount ?? ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('account_type', 'expense')->where('is_header', false)->first();
                 if (! $account) throw ValidationException::withMessages(['account' => 'An expense CoA is not configured for settlement.']);
                 $journal->lines()->create(['account_id' => $account->id, 'donor_id' => $expenseRequest->donor_id, 'program_id' => $expenseRequest->program_id, 'project_id' => $expenseRequest->project_id, 'budget_line_id' => $line->budget_line_id, 'department_id' => $expenseRequest->department_id, 'line_description' => 'Settlement '.$line->description, 'debit' => $amount, 'credit' => 0, 'line_order' => $index + 1]);
                 $remaining = round($remaining - $amount, 2);
             }
             if ($deltaCleared > 0) $journal->lines()->create(['account_id' => $staffAdvance->id, 'line_description' => 'Clear Staff Advance '.$expenseRequest->request_number, 'debit' => 0, 'credit' => $deltaCleared, 'line_order' => 999]);
             if ($reimbursementRequired > 0 && $reimbursementRequired > (float) ($expenseRequest->additional_reimbursement_amount ?? 0)) {
-                $payable = ChartOfAccount::where('account_type', 'liability')->where('is_header', false)->first();
+                $payable = ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('account_type', 'liability')->where('is_header', false)->first();
                 if (! $payable) throw ValidationException::withMessages(['account' => 'A payable CoA is not configured for the additional reimbursement.']);
                 $journal->lines()->create(['account_id' => $payable->id, 'line_description' => 'Additional reimbursement payable', 'debit' => 0, 'credit' => round($reimbursementRequired - (float) ($expenseRequest->additional_reimbursement_amount ?? 0), 2), 'line_order' => 1000]);
                 CashAdvanceReimbursement::create(['expense_request_id' => $expenseRequest->id, 'employee_id' => $expenseRequest->requester_id, 'project_id' => $expenseRequest->project_id, 'amount' => $reimbursementRequired, 'status' => 'pending', 'journal_id' => $journal->id, 'created_by' => request()->user()->id]);
@@ -784,7 +785,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
         $received = (float) $expenseRequest->cashAdvanceReturns()->where('status', 'received')->sum('return_amount');
         $remaining = round((float) ($expenseRequest->return_amount ?? 0) - $received, 2);
         if ((float) $data['amount'] > $remaining) throw ValidationException::withMessages(['amount' => 'The return amount exceeds the remaining balance.']);
-        $bank = BankAccount::findOrFail($data['bank_account_id']);
+        $bank = BankAccount::withoutGlobalScope('fiscal_year_context')->findOrFail($data['bank_account_id']);
         if (! $bank->gl_account_id) throw ValidationException::withMessages(['bank_account_id' => 'The bank account is not linked to a GL account.']);
         $return = DB::transaction(function () use ($expenseRequest, $data, $bank) {
             $staffAdvance = $this->staffAdvanceAccount();
@@ -809,9 +810,9 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
         $reimbursement = $expenseRequest->cashAdvanceReimbursements()->where('status', 'pending')->latest('id')->first();
         if (! $reimbursement) throw ValidationException::withMessages(['reimbursement' => 'No additional reimbursement is waiting for payment.']);
         $data = $request->validate(['bank_account_id' => ['required', 'integer', 'exists:bank_accounts,id'], 'payment_date' => ['required', 'date'], 'reference' => ['nullable', 'string', 'max:100']]);
-        $bank = BankAccount::findOrFail($data['bank_account_id']);
+        $bank = BankAccount::withoutGlobalScope('fiscal_year_context')->findOrFail($data['bank_account_id']);
         if (! $bank->gl_account_id) throw ValidationException::withMessages(['bank_account_id' => 'The bank account is not linked to a GL account.']);
-        $payable = ChartOfAccount::where('account_type', 'liability')->where('is_header', false)->first();
+        $payable = ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('account_type', 'liability')->where('is_header', false)->first();
         if (! $payable) throw ValidationException::withMessages(['account' => 'A payable CoA is not configured.']);
         DB::transaction(function () use ($expenseRequest, $reimbursement, $data, $bank, $payable) {
             $journal = Journal::create(['fiscal_year_id' => $expenseRequest->fiscal_year_id, 'journal_number' => 'CARPAY-'.now()->format('YmdHis').'-'.random_int(100,999), 'journal_date' => $data['payment_date'], 'journal_type' => 'manual', 'reference' => $data['reference'] ?? $expenseRequest->request_number.'-REIMBURSEMENT', 'description' => 'Additional reimbursement '.$expenseRequest->request_number, 'status' => 'posted', 'posted_by' => request()->user()->id, 'posted_at' => now(), 'source_type' => 'cash_advance_reimbursement', 'source_id' => $expenseRequest->id, 'original_amount' => $reimbursement->amount, 'converted_amount' => $reimbursement->amount, 'exchange_rate' => 1, 'rate_date' => $data['payment_date'], 'rate_source' => 'reimbursement_snapshot']);
@@ -895,12 +896,13 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
             $payload['settlement_due_date'] = $this->addWorkingDays($payload['activity_end_date'], 14);
         }
         if ($payload['expense_type'] === 'settlement_advance') {
-            if (empty($payload['parent_expense_request_id']) || ! ExpenseRequest::query()->whereKey($payload['parent_expense_request_id'])->where('expense_type', 'cash_advance')->exists()) {
+            if (empty($payload['parent_expense_request_id']) || ! ExpenseRequest::withoutGlobalScope('fiscal_year_context')->whereKey($payload['parent_expense_request_id'])->where('expense_type', 'cash_advance')->exists()) {
                 throw ValidationException::withMessages(['parent_expense_request_id' => 'Settlement Advance must reference an existing Cash Advance.']);
             }
         }
 
         $mismatch = false;
+        $inferredFiscalYearId = null;
         foreach ($payload['lines'] as $index => &$line) {
             if ($payload['expense_type'] === 'cash_advance') {
                 foreach (['quantity', 'frequency', 'unit', 'unit_price'] as $field) {
@@ -915,7 +917,15 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
             $amount = (float) ($line['amount'] ?? 0);
             if ($amount <= 0) throw ValidationException::withMessages(["lines.{$index}.amount" => 'Expense line amount must be greater than zero.']);
             if (! empty($line['budget_line_id'])) {
-                $budget = BudgetLine::with(['glAccount', 'grantAgreement:id,donor_id'])->findOrFail($line['budget_line_id']);
+                $budget = BudgetLine::withoutGlobalScope('fiscal_year_context')
+                    ->with([
+                        'glAccount' => fn ($q) => $q->withoutGlobalScope('fiscal_year_context'),
+                        'grantAgreement' => fn ($q) => $q->withoutGlobalScope('fiscal_year_context')->select('id', 'donor_id'),
+                    ])
+                    ->findOrFail($line['budget_line_id']);
+                if (! $inferredFiscalYearId && $budget->fiscal_year_id) {
+                    $inferredFiscalYearId = (int) $budget->fiscal_year_id;
+                }
                 if (! $budget->glAccount || strtolower((string) $budget->glAccount->account_type) !== 'expense' || $budget->glAccount->is_header) {
                     throw ValidationException::withMessages(["lines.{$index}.budget_line_id" => 'Budget Line must be linked to an active expense CoA.']);
                 }
@@ -957,6 +967,17 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
         if ($mismatch && empty($payload['category_mismatch_reason'])) {
             throw ValidationException::withMessages(['category_mismatch_reason' => 'Explain why the expense category does not match the Budget Line cost type.']);
         }
+        if (empty($payload['fiscal_year_id'])) {
+            $resolvedFiscalYearId = $inferredFiscalYearId;
+            if (! $resolvedFiscalYearId && ! empty($payload['request_date'])) {
+                $resolvedFiscalYearId = FiscalYear::query()
+                    ->where('year', \Illuminate\Support\Carbon::parse($payload['request_date'])->year)
+                    ->value('id');
+            }
+            if ($resolvedFiscalYearId) {
+                $payload['fiscal_year_id'] = (int) $resolvedFiscalYearId;
+            }
+        }
         $payload['category_mismatch_flag'] = $mismatch;
     }
 
@@ -980,7 +1001,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
         $year = $verifiedAt->format('Y');
         $month = $verifiedAt->format('m');
         $prefix = "CDV-{$grantCode}-{$year}-{$month}-";
-        $last = ExpenseRequest::query()->where(function ($query) use ($prefix) {
+        $last = ExpenseRequest::withoutGlobalScope('fiscal_year_context')->where(function ($query) use ($prefix) {
             $query->where('cdv_number', 'like', $prefix.'%')->orWhere('voucher_number', 'like', $prefix.'%');
         })->lockForUpdate()->get(['cdv_number', 'voucher_number'])->flatMap(fn ($row) => [$row->cdv_number, $row->voucher_number])->filter()->map(fn ($value) => (int) substr((string) $value, -3))->max() ?? 0;
         $number = $prefix.str_pad((string) ($last + 1), 3, '0', STR_PAD_LEFT);
@@ -990,7 +1011,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
 
     private function staffAdvanceAccount(): ?ChartOfAccount
     {
-        return ChartOfAccount::query()->where('is_header', false)->where('account_type', 'asset')->where(function ($query) {
+        return ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('is_header', false)->where('account_type', 'asset')->where(function ($query) {
             $query->where('name', 'like', '%employee%advance%')
                 ->orWhere('name', 'like', '%staff%receivable%')
                 ->orWhere('name', 'like', '%piutang%staff%');
@@ -999,7 +1020,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
 
     private function loanReceivableAccount(): ?ChartOfAccount
     {
-        return ChartOfAccount::query()->where('is_header', false)->where('account_type', 'asset')->where(function ($query) {
+        return ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('is_header', false)->where('account_type', 'asset')->where(function ($query) {
             $query->where('name', 'like', '%employee%loan%receivable%')
                 ->orWhere('name', 'like', '%loan%receivable%')
                 ->orWhere('name', 'like', '%piutang%pinjaman%');
@@ -1092,7 +1113,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
             ? \Carbon\CarbonImmutable::parse($payload['request_date'])->year
             : now()->year;
         $numberPrefix = "REQ-{$year}-";
-        $lastSequence = ExpenseRequest::query()
+        $lastSequence = ExpenseRequest::withoutGlobalScope('fiscal_year_context')
             ->where('request_number', 'like', $numberPrefix.'%')
             ->lockForUpdate()
             ->pluck('request_number')

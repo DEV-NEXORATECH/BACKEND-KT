@@ -32,23 +32,29 @@ class ExpenseRequest extends Model
     public function requester(): BelongsTo { return $this->belongsTo(User::class, 'requester_id'); }
     public function approvedBy(): BelongsTo { return $this->belongsTo(User::class, 'approved_by'); }
     public function verifiedBy(): BelongsTo { return $this->belongsTo(User::class, 'verified_by'); }
-    public function donor(): BelongsTo { return $this->belongsTo(Donor::class); }
-    public function secondDonor(): BelongsTo { return $this->belongsTo(Donor::class, 'second_donor_id'); }
-    public function grantAgreement(): BelongsTo { return $this->belongsTo(GrantAgreement::class); }
-    public function program(): BelongsTo { return $this->belongsTo(Program::class); }
-    public function secondProgram(): BelongsTo { return $this->belongsTo(Program::class, 'second_program_id'); }
-    public function fundingSource(): BelongsTo { return $this->belongsTo(FundingSource::class); }
+    public function donor(): BelongsTo { return $this->belongsTo(Donor::class)->withoutGlobalScope('fiscal_year_context'); }
+    public function secondDonor(): BelongsTo { return $this->belongsTo(Donor::class, 'second_donor_id')->withoutGlobalScope('fiscal_year_context'); }
+    public function grantAgreement(): BelongsTo { return $this->belongsTo(GrantAgreement::class)->withoutGlobalScope('fiscal_year_context'); }
+    public function program(): BelongsTo { return $this->belongsTo(Program::class)->withoutGlobalScope('fiscal_year_context'); }
+    public function secondProgram(): BelongsTo { return $this->belongsTo(Program::class, 'second_program_id')->withoutGlobalScope('fiscal_year_context'); }
+    public function fundingSource(): BelongsTo { return $this->belongsTo(FundingSource::class)->withoutGlobalScope('fiscal_year_context'); }
     public function documentType(): BelongsTo { return $this->belongsTo(DocumentType::class); }
-    public function tax(): BelongsTo { return $this->belongsTo(Tax::class); }
+    public function tax(): BelongsTo { return $this->belongsTo(Tax::class)->withoutGlobalScope('fiscal_year_context'); }
     public function project(): BelongsTo { return $this->belongsTo(Project::class); }
     public function department(): BelongsTo { return $this->belongsTo(Department::class); }
-    public function journal(): BelongsTo { return $this->belongsTo(Journal::class); }
-    public function parentExpenseRequest(): BelongsTo { return $this->belongsTo(self::class, 'parent_expense_request_id'); }
-    public function settlementJournal(): BelongsTo { return $this->belongsTo(Journal::class, 'settlement_journal_id'); }
-    public function cashAdvanceReturns(): HasMany { return $this->hasMany(CashAdvanceReturn::class); }
-    public function cashAdvanceReimbursements(): HasMany { return $this->hasMany(CashAdvanceReimbursement::class); }
-    public function payments(): HasMany { return $this->hasMany(Payment::class, 'expense_request_id'); }
+    public function journal(): BelongsTo { return $this->belongsTo(Journal::class)->withoutGlobalScope('fiscal_year_context'); }
+    public function parentExpenseRequest(): BelongsTo { return $this->belongsTo(self::class, 'parent_expense_request_id')->withoutGlobalScope('fiscal_year_context'); }
+    public function settlementJournal(): BelongsTo { return $this->belongsTo(Journal::class, 'settlement_journal_id')->withoutGlobalScope('fiscal_year_context'); }
+    public function cashAdvanceReturns(): HasMany { return $this->hasMany(CashAdvanceReturn::class)->withoutGlobalScope('fiscal_year_context'); }
+    public function cashAdvanceReimbursements(): HasMany { return $this->hasMany(CashAdvanceReimbursement::class)->withoutGlobalScope('fiscal_year_context'); }
+    public function payments(): HasMany { return $this->hasMany(Payment::class, 'expense_request_id')->withoutGlobalScope('fiscal_year_context'); }
     public function fundings(): HasMany { return $this->hasMany(ExpenseRequestFunding::class); }
+
+    public function resolveRouteBindingQuery($query, $value, $field = null)
+    {
+        return parent::resolveRouteBindingQuery($query, $value, $field)
+            ->withoutGlobalScope('fiscal_year_context');
+    }
 
     public function getTotalAmountAttribute(): string
     {

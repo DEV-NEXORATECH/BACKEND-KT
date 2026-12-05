@@ -16,7 +16,7 @@ class ExpenseRequestFunding extends Model
     protected $casts = ['amount' => 'decimal:2', 'exchange_rate' => 'decimal:6'];
 
     public function expenseRequest(): BelongsTo { return $this->belongsTo(ExpenseRequest::class); }
-    public function donor(): BelongsTo { return $this->belongsTo(Donor::class); }
-    public function program(): BelongsTo { return $this->belongsTo(Program::class); }
-    public function budgetLine(): BelongsTo { return $this->belongsTo(BudgetLine::class); }
+    public function donor(): BelongsTo { return $this->belongsTo(Donor::class)->withoutGlobalScope('fiscal_year_context'); }
+    public function program(): BelongsTo { return $this->belongsTo(Program::class)->withoutGlobalScope('fiscal_year_context'); }
+    public function budgetLine(): BelongsTo { return $this->belongsTo(BudgetLine::class)->withoutGlobalScope('fiscal_year_context'); }
 }
