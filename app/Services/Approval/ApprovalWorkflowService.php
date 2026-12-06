@@ -2,6 +2,7 @@
 
 namespace App\Services\Approval;
 
+use App\Models\ApprovalWorkflowAction;
 use App\Models\ApprovalWorkflowRun;
 use App\Models\ApprovalWorkflowEvent;
 use App\Models\Notification;
@@ -855,6 +856,36 @@ class ApprovalWorkflowService
             $run->update(['status' => 'approved', 'completed_at' => now()]);
             return;
         }
+    }
+
+    /** Return IDs of active in-progress documents whose current level is assigned to the given user. */
+    public function assignedApprovableIdsFor(User $user, string $module, string $modelClass): array
+    {
+        $employeeId = $user->employee()->value('id');
+
+        return ApprovalWorkflowAction::query()
+            ->select('approval_workflow_actions.*')
+            ->join('approval_workflow_runs', 'approval_workflow_runs.id', '=', 'approval_workflow_actions.approval_workflow_run_id')
+            ->where('approval_workflow_runs.module', $module)
+            ->where('approval_workflow_runs.approvable_type', $modelClass)
+            ->where('approval_workflow_runs.status', 'in_progress')
+            ->where('approval_workflow_actions.status', 'pending')
+            ->whereColumn('approval_workflow_actions.level', 'approval_workflow_runs.current_level')
+            ->where(fn ($query) => $query
+                ->where('approval_workflow_actions.user_id', $user->id)
+                ->orWhere('approval_workflow_actions.role_id', $user->role_id)
+                ->when($employeeId, fn ($q) => $q->orWhere('approval_workflow_actions.employee_id', $employeeId)))
+            ->with(['approvalMatrix', 'run:id,module,approvable_type,approvable_id,status,current_level'])
+            ->get()
+            ->filter(function (ApprovalWorkflowAction $action) use ($user, $modelClass) {
+                $entity = $modelClass::withoutGlobalScope('fiscal_year_context')->find($action->run?->approvable_id);
+                return $entity !== null && $this->userCanApproveAction($action, $user, $entity);
+            })
+            ->pluck('run.approvable_id')
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
     }
 
     private function isSuperAdmin(User $user): bool

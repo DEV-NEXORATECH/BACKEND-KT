@@ -45,12 +45,16 @@ class SupplierContractNotificationController extends Controller
         $query = SupplierContractNotification::with($this->scnRelations);
         if (! app(DataScopeService::class)->canAccessAll($request->user())) {
             $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
-            $query->where(function ($inner) use ($request, $projectIds) {
+            $assignedScnIds = app(ApprovalWorkflowService::class)->assignedApprovableIdsFor($request->user(), 'scn', SupplierContractNotification::class);
+            $query->where(function ($inner) use ($request, $projectIds, $assignedScnIds) {
                 $inner->where('created_by', $request->user()->id);
                 if ($projectIds !== []) {
                     $inner->orWhereHas('purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
                         ->orWhereHas('purchaseOrder.purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
                         ->orWhereHas('contract', fn ($q) => $q->whereIn('project_id', $projectIds));
+                }
+                if ($assignedScnIds !== []) {
+                    $inner->orWhereIn('id', $assignedScnIds);
                 }
             });
         }
@@ -162,6 +166,9 @@ class SupplierContractNotificationController extends Controller
         if ($supplierContractNotification->status !== 'draft') throw ValidationException::withMessages(['status'=>'SCN hanya dapat diterbitkan dari draft.']);
         $amount = $this->approvalAmount($supplierContractNotification);
         $approval = $workflow->approve('scn', $supplierContractNotification, $request->user(), $request->input('notes'));
+        if (! $approval['managed'] && ! $request->user()->hasPermission('procurement.pr.approve')) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk menerbitkan SCN ini.');
+        }
         if (! $approval['managed'] && $workflow->requiresApproval('scn', $supplierContractNotification, $amount)) throw ValidationException::withMessages(['approval' => 'SCN harus disubmit ke Approval Matrix sebelum diterbitkan.']);
         if ($approval['managed'] && ! $approval['completed']) return response()->json(['success' => true, 'message' => "Approval SCN tahap selesai. Menunggu approver level {$approval['next_level']}.", 'data' => $supplierContractNotification->fresh()]);
         $supplierContractNotification->update(['status'=>'issued','issued_at'=>now()]);

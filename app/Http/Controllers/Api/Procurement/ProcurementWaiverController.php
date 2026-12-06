@@ -264,6 +264,9 @@ class ProcurementWaiverController extends Controller
             $workflow->start('waiver', $waiver, (float) $waiver->total_amount, $waiver->created_by ?: $request->user()?->id);
         }
         $approval = $workflow->approve('waiver', $waiver, $request->user(), $request->input('notes'));
+        if (! $approval['managed'] && ! $request->user()->hasPermission('procurement.pr.approve')) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk menyetujui waiver ini.');
+        }
         if ($approval['managed'] && ! $approval['completed']) {
             return response()->json([
                 'success' => true,
@@ -293,6 +296,10 @@ class ProcurementWaiverController extends Controller
     {
         if ($waiver->status !== 'pending') {
             throw ValidationException::withMessages(['status' => 'Hanya waiver berstatus pending yang dapat ditolak.']);
+        }
+        $canReject = (bool) ($workflow->progressFor('waiver', $waiver, $request->user())['can_approve'] ?? false);
+        if (! $canReject && ! $request->user()->hasPermission('procurement.pr.approve')) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk menolak waiver ini.');
         }
         $workflow->reject('waiver', $waiver, $request->user(), $request->input('notes') ?: 'Waiver ditolak.');
         $waiver->update([

@@ -613,6 +613,9 @@ class AdvancedProcurementController extends Controller
             $workflow->start('cba', $cba, $amount, $cba->created_by ?: $request->user()->id);
         }
         $approval = $workflow->approve('cba', $cba, $request->user(), $request->input('notes'));
+        if (! $approval['managed'] && ! $request->user()->hasPermission('procurement.cba.approve')) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk menyetujui CBA ini.');
+        }
         if (! $approval['managed'] && $workflow->requiresApproval('cba', $cba, $amount)) throw ValidationException::withMessages(['approval' => 'CBA harus disubmit ke Approval Matrix sebelum approval.']);
         if ($approval['managed'] && ! $approval['completed']) return response()->json(['success' => true, 'message' => "Approval CBA tahap selesai. Menunggu approver level {$approval['next_level']}.", 'data' => $this->formatCba($cba->fresh(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation']))]);
         $cba->update(['status' => 'approved', 'approved_by' => $request->user()->id, 'approved_at' => now()]);

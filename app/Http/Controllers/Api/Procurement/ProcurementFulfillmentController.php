@@ -19,7 +19,6 @@ use App\Models\Master\ChartOfAccount;
 use App\Models\Master\Project;
 use App\Models\Procurement\PoAmendment;
 use App\Models\Procurement\VendorEvaluation;
-use App\Models\ApprovalWorkflowAction;
 use App\Models\ApprovalWorkflowRun;
 use App\Models\Master\Vendor;
 use App\Services\Procurement\ProcurementPolicyService;
@@ -251,7 +250,7 @@ class ProcurementFulfillmentController extends Controller
         ]);
         if (! app(DataScopeService::class)->canAccessAll($request->user())) {
             $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
-            $assignedInvoiceIds = $this->assignedApInvoiceIds($request->user());
+            $assignedInvoiceIds = app(ApprovalWorkflowService::class)->assignedApprovableIdsFor($request->user(), 'ap', SupplierInvoice::class);
             $query->where(function ($inner) use ($request, $projectIds, $assignedInvoiceIds) {
                 $inner->where('created_by', $request->user()->id);
                 if ($projectIds !== []) {
@@ -637,6 +636,9 @@ class ProcurementFulfillmentController extends Controller
         }
 
         $approval = $workflow->approve('po', $purchaseOrder, $request->user(), $request->input('notes'));
+        if (! $approval['managed'] && ! $request->user()->hasPermission('procurement.po.approve')) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk menyetujui PO ini.');
+        }
         if (! $approval['managed'] && $workflow->requiresApproval('po', $purchaseOrder, (float) $purchaseOrder->getAttribute('total_amount'))) throw ValidationException::withMessages(['approval' => 'PO harus disubmit ke Approval Matrix sebelum approval.']);
         if ($approval['managed'] && ! $approval['completed']) return response()->json(['success' => true, 'message' => "Approval PO tahap selesai. Menunggu approver level {$approval['next_level']}.", 'data' => $this->formatPo($purchaseOrder->fresh(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']))]);
 
@@ -1616,36 +1618,6 @@ class ProcurementFulfillmentController extends Controller
         if (! $projectId || ! in_array((int) $projectId, $projectIds, true)) {
             abort(Response::HTTP_FORBIDDEN, 'Tidak boleh mengakses dokumen GRN ini.');
         }
-    }
-
-    private function assignedApInvoiceIds(\App\Models\User $user): array
-    {
-        $employeeId = $user->employee()->value('id');
-        $approvalService = app(ApprovalWorkflowService::class);
-
-        return ApprovalWorkflowAction::query()
-            ->select('approval_workflow_actions.*')
-            ->join('approval_workflow_runs', 'approval_workflow_runs.id', '=', 'approval_workflow_actions.approval_workflow_run_id')
-            ->where('approval_workflow_runs.module', 'ap')
-            ->where('approval_workflow_runs.approvable_type', SupplierInvoice::class)
-            ->where('approval_workflow_runs.status', 'in_progress')
-            ->where('approval_workflow_actions.status', 'pending')
-            ->whereColumn('approval_workflow_actions.level', 'approval_workflow_runs.current_level')
-            ->where(fn ($query) => $query
-                ->where('approval_workflow_actions.user_id', $user->id)
-                ->orWhere('approval_workflow_actions.role_id', $user->role_id)
-                ->when($employeeId, fn ($q) => $q->orWhere('approval_workflow_actions.employee_id', $employeeId)))
-            ->with(['approvalMatrix', 'run:id,module,approvable_type,approvable_id,status,current_level'])
-            ->get()
-            ->filter(function (ApprovalWorkflowAction $action) use ($approvalService, $user) {
-                $invoice = SupplierInvoice::withoutGlobalScope('fiscal_year_context')->find($action->run?->approvable_id);
-                return $invoice !== null && $approvalService->userCanApproveAction($action, $user, $invoice);
-            })
-            ->pluck('run.approvable_id')
-            ->map(fn ($id) => (int) $id)
-            ->unique()
-            ->values()
-            ->all();
     }
 
     private function ensureInvoiceScope(Request $request, SupplierInvoice $supplierInvoice): void

@@ -247,6 +247,9 @@ class ContractController extends Controller
             throw ValidationException::withMessages(['status' => 'Kontrak belum berstatus pending approval.']);
         }
         $result = $workflow->approve('procurement', $contract, $request->user(), $request->input('notes'));
+        if (! $result['managed'] && ! $request->user()->hasPermission('procurement.po.approve')) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk menyetujui kontrak ini.');
+        }
         if ($result['managed'] && ! $result['completed']) {
             return response()->json(['success' => true, 'message' => 'Approval tersimpan dan menunggu level berikutnya.', 'data' => $contract->fresh($this->with)]);
         }
