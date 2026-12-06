@@ -77,4 +77,9 @@ class SupplierInvoice extends Model
     {
         return $this->hasMany(\App\Models\Finance\Payment::class);
     }
+
+    public function journal(): BelongsTo
+    {
+        return $this->belongsTo(\App\Models\Accounting\Journal::class, 'journal_id');
+    }
 }

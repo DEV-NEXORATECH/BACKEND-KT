@@ -200,7 +200,26 @@ class ProcurementThresholdPolicyTest extends TestCase
 
         $resEbt->assertJsonPath('data.invoice_number', 'DIR-EBT-002')
             ->assertJsonPath('data.payment_method', 'ebt')
-            ->assertJsonPath('data.status', 'paid');
+            ->assertJsonPath('data.status', 'paid')
+            ->assertJsonPath('data.is_direct_receipt', true)
+            ->assertJsonPath('data.approval_progress', null)
+            ->assertJsonPath('data.description', 'DIR-EBT-002 — Konsumsi Workshop')
+            ->assertJsonPath('data.fund_grant', 'Forest Conservation');
+
+        // Listing must preserve description, fund_grant, and no-approval state for standalone direct receipts
+        $listRes = $this->getJson('/api/v1/procurement/supplier-invoices?per_page=10')->assertOk();
+        $rows = collect($listRes->json('data'));
+        $ebtRow = $rows->firstWhere('invoice_number', 'DIR-EBT-002');
+        $cashRow = $rows->firstWhere('invoice_number', 'DIR-CASH-001');
+        $this->assertNotNull($ebtRow);
+        $this->assertNotNull($cashRow);
+        $this->assertTrue($ebtRow['is_direct_receipt']);
+        $this->assertNull($ebtRow['approval_progress']);
+        $this->assertSame('DIR-EBT-002 — Konsumsi Workshop', $ebtRow['description']);
+        $this->assertSame('Forest Conservation', $ebtRow['fund_grant']);
+        $this->assertTrue($cashRow['is_direct_receipt']);
+        $this->assertNull($cashRow['approval_progress']);
+        $this->assertSame('DIR-CASH-001 — ATK Rapat Bulanan', $cashRow['description']);
     }
 
     public function test_tier_2_single_quote_enforces_max_1_quotation_ebt_only_and_proportional_winning_price(): void

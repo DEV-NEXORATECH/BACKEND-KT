@@ -218,6 +218,13 @@ class ProcurementFulfillmentController extends Controller
             'purchaseRequest.lines.budgetLine.currency:id,code,name',
             'purchaseRequest.lines.budgetLine.grantAgreement:id,grant_no,agreement_name,donor_id',
             'purchaseRequest.lines.budgetLine.grantAgreement.donor:id,code,name',
+            'journal:id,journal_number',
+            'journal.lines:id,journal_id,project_id,donor_id,line_description',
+            'journal.lines.donor:id,code,name',
+            'journal.lines.project' => fn ($q) => $q->withoutGlobalScope('fiscal_year_context')->select('id', 'code', 'name', 'grant_agreement_id'),
+            'journal.lines.project.grantAgreement' => fn ($q) => $q->withoutGlobalScope('fiscal_year_context')->select('id', 'grant_no', 'agreement_name', 'donor_id'),
+            'journal.lines.project.grantAgreement.donor:id,code,name',
+            'lines:id,supplier_invoice_id,item_description,quantity,unit_price,total_amount',
             'vendor:id,code,name',
         ]);
         if (! app(DataScopeService::class)->canAccessAll($request->user())) {
@@ -235,6 +242,7 @@ class ProcurementFulfillmentController extends Controller
             $search = '%'.trim((string) $request->input('search')).'%';
             $q->where(function ($scope) use ($search) {
                 $scope->where('invoice_number', 'like', $search)->orWhere('notes', 'like', $search)
+                    ->orWhereHas('lines', fn ($line) => $line->where('item_description', 'like', $search))
                     ->orWhereHas('vendor', fn ($vendor) => $vendor->where('name', 'like', $search))
                     ->orWhereHas('purchaseOrder', fn ($po) => $po->where('po_number', 'like', $search))
                     ->orWhereHas('contract', fn ($c) => $c->where('contract_number', 'like', $search));
@@ -248,18 +256,12 @@ class ProcurementFulfillmentController extends Controller
         return response()->json(['success' => true, 'data' => collect($items)->map(function ($invoice) {
             $purchaseRequest = $invoice->purchaseRequest ?: $invoice->purchaseOrder?->purchaseRequest;
             $line = $purchaseRequest?->lines?->first();
-            $grant = $line?->budgetLine?->grantAgreement ?: $purchaseRequest?->project?->grantAgreement;
-            $fundGrant = $line?->source_of_fund
-                ?: $grant?->donor?->name
-                ?: $grant?->agreement_name
-                ?: $purchaseRequest?->donor_name
-                ?: $purchaseRequest?->project?->name
-                ?: $invoice->contract?->donor_name
-                ?: $invoice->contract?->project_name;
+            $isDirectReceipt = $this->isDirectReceiptInvoice($invoice);
 
             return [
                 'id' => $invoice->id,
                 'invoice_number' => $invoice->invoice_number,
+                'description' => $this->resolveInvoiceDescription($invoice),
                 'invoice_date' => $invoice->invoice_date?->toDateString(),
                 'purchase_request_id' => $invoice->purchase_request_id,
                 'purchase_order_id' => $invoice->purchase_order_id,
@@ -271,15 +273,18 @@ class ProcurementFulfillmentController extends Controller
                 'grn_number' => $invoice->goodsReceipt?->grn_number,
                 'scn_number' => $invoice->supplierContractNotification?->scn_number,
                 'vendor' => $invoice->vendor?->name ?: $invoice->contract?->vendor_name,
-                'fund_grant' => $fundGrant,
+                'vendor_name' => $invoice->vendor?->name ?: $invoice->contract?->vendor_name,
+                'fund_grant' => $this->resolveInvoiceFundGrant($invoice),
                 'currency_code' => strtoupper((string) ($invoice->currency_code ?: $line?->currency ?: $line?->budgetLine?->currency?->code ?: 'IDR')),
                 'payment_method' => $invoice->payment_method ?: $invoice->purchaseOrder?->payment_method ?: $invoice->contract?->payment_method,
                 'source_type' => $invoice->source_type,
+                'is_direct_receipt' => $isDirectReceipt,
                 'notes' => $invoice->notes,
                 'match_status' => $invoice->match_status,
                 'status' => $invoice->status,
                 'total_amount' => $invoice->total_amount,
-                'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
+                'lines' => $invoice->lines,
+                'approval_progress' => $isDirectReceipt ? null : app(ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
             ];
         }), 'meta' => $rows instanceof \Illuminate\Pagination\LengthAwarePaginator ? ['current_page' => $rows->currentPage(), 'last_page' => $rows->lastPage(), 'per_page' => $rows->perPage(), 'total' => $rows->total()] : null]);
     }
@@ -1731,6 +1736,43 @@ class ProcurementFulfillmentController extends Controller
         ];
     }
 
+    private function isDirectReceiptInvoice(SupplierInvoice $invoice): bool
+    {
+        return strtolower((string) $invoice->source_type) === 'direct_receipt_invoice'
+            || (! $invoice->purchase_order_id && ! $invoice->contract_id && (bool) $invoice->purchase_request_id);
+    }
+
+    private function resolveInvoiceFundGrant(SupplierInvoice $invoice): ?string
+    {
+        $purchaseRequest = $invoice->purchaseRequest ?: $invoice->purchaseOrder?->purchaseRequest;
+        $line = $purchaseRequest?->lines?->first();
+        $grant = $line?->budgetLine?->grantAgreement ?: $purchaseRequest?->project?->grantAgreement;
+        $journalLine = $invoice->journal?->lines?->first(fn ($item) => $item->donor_id || $item->project_id);
+
+        return $line?->source_of_fund
+            ?: $grant?->donor?->name
+            ?: $grant?->agreement_name
+            ?: $purchaseRequest?->donor_name
+            ?: $purchaseRequest?->project?->name
+            ?: $invoice->contract?->donor_name
+            ?: $invoice->contract?->project_name
+            ?: $journalLine?->donor?->name
+            ?: $journalLine?->project?->grantAgreement?->donor?->name
+            ?: $journalLine?->project?->grantAgreement?->agreement_name
+            ?: $journalLine?->project?->name;
+    }
+
+    private function resolveInvoiceDescription(SupplierInvoice $invoice): string
+    {
+        $invoiceNumber = trim((string) ($invoice->invoice_number ?? ''));
+        $firstLineDesc = trim((string) ($invoice->lines?->first()?->item_description ?? ''));
+        if ($invoiceNumber !== '' && $firstLineDesc !== '' && strcasecmp($invoiceNumber, $firstLineDesc) !== 0) {
+            return "{$invoiceNumber} — {$firstLineDesc}";
+        }
+
+        return $invoiceNumber !== '' ? $invoiceNumber : ($firstLineDesc !== '' ? $firstLineDesc : '-');
+    }
+
     private function formatInvoice(SupplierInvoice $invoice): array
     {
         $invoice->load([
@@ -1751,16 +1793,24 @@ class ProcurementFulfillmentController extends Controller
             'purchaseRequest.lines.budgetLine.currency:id,code,name',
             'purchaseRequest.lines.budgetLine.grantAgreement:id,grant_no,agreement_name,donor_id',
             'purchaseRequest.lines.budgetLine.grantAgreement.donor:id,code,name',
+            'journal:id,journal_number',
+            'journal.lines:id,journal_id,project_id,donor_id,line_description',
+            'journal.lines.donor:id,code,name',
+            'journal.lines.project' => fn ($q) => $q->withoutGlobalScope('fiscal_year_context')->select('id', 'code', 'name', 'grant_agreement_id'),
+            'journal.lines.project.grantAgreement' => fn ($q) => $q->withoutGlobalScope('fiscal_year_context')->select('id', 'grant_no', 'agreement_name', 'donor_id'),
+            'journal.lines.project.grantAgreement.donor:id,code,name',
+            'lines',
         ]);
         $purchaseRequest = $invoice->purchaseRequest ?: $invoice->purchaseOrder?->purchaseRequest;
         $line = $purchaseRequest?->lines?->first();
-        $grant = $line?->budgetLine?->grantAgreement ?: $purchaseRequest?->project?->grantAgreement;
+        $isDirectReceipt = $this->isDirectReceiptInvoice($invoice);
 
         return [
             'id' => $invoice->id,
             'fiscal_year_id' => $invoice->fiscal_year_id,
             'fiscal_year' => $invoice->fiscalYear?->only(['id', 'year', 'name']),
             'invoice_number' => $invoice->invoice_number,
+            'description' => $this->resolveInvoiceDescription($invoice),
             'purchase_order_id' => $invoice->purchase_order_id,
             'contract_id' => $invoice->contract_id,
             'goods_receipt_id' => $invoice->goods_receipt_id,
@@ -1770,15 +1820,17 @@ class ProcurementFulfillmentController extends Controller
             'grn_number' => $invoice->goodsReceipt?->grn_number,
             'scn_number' => $invoice->supplierContractNotification?->scn_number,
             'vendor_name' => $invoice->vendor?->name ?: $invoice->contract?->vendor_name,
-            'fund_grant' => $line?->source_of_fund ?: ($grant?->donor?->name ?: ($grant?->agreement_name ?: ($purchaseRequest?->donor_name ?: ($purchaseRequest?->project?->name ?: ($invoice->contract?->donor_name ?: $invoice->contract?->project_name))))),
+            'fund_grant' => $this->resolveInvoiceFundGrant($invoice),
             'currency_code' => strtoupper((string) ($invoice->currency_code ?: $line?->currency ?: $line?->budgetLine?->currency?->code ?: 'IDR')),
             'payment_method' => $invoice->payment_method ?: $invoice->purchaseOrder?->payment_method ?: $invoice->contract?->payment_method,
             'source_type' => $invoice->source_type,
+            'is_direct_receipt' => $isDirectReceipt,
+            'notes' => $invoice->notes,
             'tax' => $invoice->tax ? ['id' => $invoice->tax->id, 'code' => $invoice->tax->code, 'name' => $invoice->tax->name, 'tax_type' => $invoice->tax->tax_type, 'rate_percent' => $invoice->tax->rate_percent] : null,
             'invoice_date' => $invoice->invoice_date?->toDateString(),
             'due_date' => $invoice->due_date?->toDateString(),
             'status' => $invoice->status,
-            'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
+            'approval_progress' => $isDirectReceipt ? null : app(ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
             'match_status' => $invoice->match_status,
             'total_amount' => $invoice->total_amount,
             'lines' => $invoice->lines,
