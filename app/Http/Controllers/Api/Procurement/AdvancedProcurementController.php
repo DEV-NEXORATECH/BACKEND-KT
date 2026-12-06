@@ -45,10 +45,17 @@ class AdvancedProcurementController extends Controller
         $hasViewPermission = $user->hasPermission('procurement.cba.view');
         $assignedCbaIds = $hasViewPermission
             ? []
-            : app(ApprovalWorkflowService::class)->assignedApprovableIdsFor($user, 'cba', ComparativeBidAnalysis::class);
+            : array_values(array_unique(array_merge(
+                app(ApprovalWorkflowService::class)->assignedApprovableIdsFor($user, 'cba', ComparativeBidAnalysis::class),
+                $this->panelistCbaIdsFor($user),
+            )));
 
         if (! $hasViewPermission && $assignedCbaIds === []) {
-            abort(Response::HTTP_FORBIDDEN, 'Anda tidak memiliki izin untuk melakukan tindakan ini.');
+            return response()->json([
+                'success' => true,
+                'data' => [],
+                'meta' => ['current_page' => 1, 'last_page' => 1, 'per_page' => 10, 'total' => 0],
+            ]);
         }
 
         $query = $this->rfqListingQuery($request)->whereHas('quotations');
@@ -499,15 +506,7 @@ class AdvancedProcurementController extends Controller
         $user = $request->user()->loadMissing('employee');
         $panelistNumber = (int) $data['panelist_number'];
         $assignedName = trim((string) ($cba->{'panelist_'.$panelistNumber.'_name'} ?? ''));
-        $normalizePanelistName = static fn ($name) => strtolower(trim(preg_replace('/\s+id\d+$/i', '', preg_replace('/\s*\([^)]*\)\s*$/', '', (string) $name))));
-        $currentNames = array_filter([
-            trim((string) $user->employee?->name),
-            trim((string) $user->name),
-        ]);
-        $isAssignedPanelist = collect($currentNames)->contains(
-            fn ($name) => $normalizePanelistName($assignedName) !== ''
-                && $normalizePanelistName($assignedName) === $normalizePanelistName($name),
-        );
+        $isAssignedPanelist = $this->userMatchesPanelistName($user, $assignedName);
         if ($assignedName === '' || ! $isAssignedPanelist) {
             abort(403, 'Hanya panelis yang ditugaskan yang dapat mengisi penilaian ini.');
         }
@@ -1105,6 +1104,85 @@ class AdvancedProcurementController extends Controller
             'status' => $cba->status,
             'approval_progress' => app(\App\Services\Approval\ApprovalWorkflowService::class)->progressFor('cba', $cba, request()->user()),
         ];
+    }
+
+    private function normalizePanelistName(?string $name): string
+    {
+        return strtolower(trim(preg_replace('/\s+id\d+$/i', '', preg_replace('/\s*\([^)]*\)\s*$/', '', (string) $name))));
+    }
+
+    private function resolvedEmployeeNameFor($user): ?string
+    {
+        $user->loadMissing('employee');
+        if ($user->employee?->name) {
+            return trim((string) $user->employee->name);
+        }
+
+        if (! empty($user->email)) {
+            $employeeName = \App\Models\Master\Employee::query()
+                ->whereRaw('LOWER(email) = ?', [strtolower(trim((string) $user->email))])
+                ->value('name');
+            if ($employeeName) {
+                return trim((string) $employeeName);
+            }
+        }
+
+        return null;
+    }
+
+    private function userMatchesPanelistName($user, ?string $assignedName): bool
+    {
+        $normalizedAssigned = $this->normalizePanelistName($assignedName);
+        if ($normalizedAssigned === '') {
+            return false;
+        }
+        $currentNames = array_filter([
+            $this->resolvedEmployeeNameFor($user),
+            trim((string) $user->name),
+        ]);
+
+        return collect($currentNames)->contains(
+            fn ($name) => $this->normalizePanelistName($name) === $normalizedAssigned,
+        );
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    private function panelistCbaIdsFor($user): array
+    {
+        $employeeName = $this->resolvedEmployeeNameFor($user);
+        $currentNames = array_values(array_unique(array_filter([
+            $this->normalizePanelistName($employeeName),
+            $this->normalizePanelistName($user->name),
+        ])));
+        if ($currentNames === []) {
+            return [];
+        }
+
+        $candidates = ComparativeBidAnalysis::query()
+            ->select(['id', 'panelist_1_name', 'panelist_2_name', 'panelist_3_name', 'panelist_4_name', 'panelist_5_name'])
+            ->where(function ($q) {
+                $q->whereNotNull('panelist_1_name')
+                    ->orWhereNotNull('panelist_2_name')
+                    ->orWhereNotNull('panelist_3_name')
+                    ->orWhereNotNull('panelist_4_name')
+                    ->orWhereNotNull('panelist_5_name');
+            })
+            ->get();
+
+        $ids = [];
+        foreach ($candidates as $cba) {
+            for ($i = 1; $i <= 5; $i++) {
+                $normalized = $this->normalizePanelistName($cba->{"panelist_{$i}_name"});
+                if ($normalized !== '' && in_array($normalized, $currentNames, true)) {
+                    $ids[] = (int) $cba->id;
+                    break;
+                }
+            }
+        }
+
+        return $ids;
     }
 
     private function validatePanelistEvaluations(array $comparison, array $quotationIds, int $panelistCount): void
