@@ -562,6 +562,18 @@ class AdvancedProcurementController extends Controller
         if ($cba->status !== 'draft') {
             throw ValidationException::withMessages(['status' => 'Hanya CBA draft yang dapat diapprove.']);
         }
+        $cba->loadMissing(['rfq.purchaseRequest', 'rfq.quotations', 'purchaseRequest.lines']);
+        $purchaseRequest = $cba->rfq?->purchaseRequest ?? $cba->purchaseRequest;
+        $policy = $this->procurementThreshold((float) ($purchaseRequest?->total_amount ?? 0));
+        $quotationIds = $cba->rfq?->quotations?->pluck('id')->all() ?? [];
+        if (! $cba->selected_quotation_id || ! $cba->selected_vendor_id) {
+            throw ValidationException::withMessages(['status' => 'CBA belum memiliki quotation pemenang. Lengkapi nilai panelis dan Generate CBA terlebih dahulu.']);
+        }
+        $this->validatePanelistEvaluations(
+            is_array($cba->bid_comparison) ? $cba->bid_comparison : [],
+            $quotationIds,
+            max(1, (int) ($policy['tender_committee_size'] ?? 1)),
+        );
         $amount = (float) ($cba->selectedQuotation?->total_amount ?? 0);
         $approval = $workflow->approve('cba', $cba, $request->user(), $request->input('notes'));
         if (! $approval['managed'] && $workflow->requiresApproval('cba', $cba, $amount)) throw ValidationException::withMessages(['approval' => 'CBA harus disubmit ke Approval Matrix sebelum approval.']);
