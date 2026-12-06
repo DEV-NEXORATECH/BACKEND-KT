@@ -432,7 +432,7 @@ class RoleSeeder extends Seeder
                 'name' => 'Procurement Panelist',
                 'slug' => 'procurement-panelist',
                 'menu_names' => ['Dashboard', 'Procurement Panelist'],
-                'permissions' => ['dashboard.view', 'master-data.view', 'procurement.cba.view'],
+                'permissions' => ['dashboard.view', 'master-data.view', 'procurement.cba.view', 'procurement.cba.score'],
                 'email' => null,
                 'user_name' => null,
             ],
