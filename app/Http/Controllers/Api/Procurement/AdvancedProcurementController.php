@@ -266,7 +266,7 @@ class AdvancedProcurementController extends Controller
         return response()->json(['success' => true, 'message' => 'RFQ berhasil dibatalkan.', 'data' => $this->formatRfq($rfq->fresh(['purchaseRequest:id,pr_number,status', 'vendors:id,code,name', 'quotations.vendor:id,code,name', 'cba.selectedVendor:id,code,name']))]);
     }
 
-    public function createCba(Rfq $rfq, Request $request): JsonResponse
+    public function createCba(Rfq $rfq, Request $request, ApprovalWorkflowService $workflow): JsonResponse
     {
         $rfq->loadMissing('purchaseRequest');
         $policy = $this->procurementThreshold((float) $rfq->purchaseRequest?->total_amount);
@@ -383,6 +383,18 @@ class AdvancedProcurementController extends Controller
                 ],
             )->load(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation']);
         });
+
+        // Generating the scored CBA is also the submission point for its
+        // approval workflow. A panelist assignment-only save must not start
+        // approval before a winning quotation has been generated.
+        if ($quotation && $cba->status === 'draft') {
+            $workflow->start(
+                'cba',
+                $cba,
+                (float) ($cba->selectedQuotation?->total_amount ?? 0),
+                $request->user()->id,
+            );
+        }
 
         return response()->json(['success' => true, 'message' => 'CBA berhasil dibuat.', 'data' => $this->formatCba($cba)], Response::HTTP_CREATED);
     }
@@ -575,6 +587,11 @@ class AdvancedProcurementController extends Controller
             max(1, (int) ($policy['tender_committee_size'] ?? 1)),
         );
         $amount = (float) ($cba->selectedQuotation?->total_amount ?? 0);
+        $approvalProgress = $workflow->progressFor('cba', $cba, $request->user());
+        if (($approvalProgress['requires_approval'] ?? false)
+            && ($approvalProgress['status'] ?? null) === 'not_started') {
+            $workflow->start('cba', $cba, $amount, $request->user()->id);
+        }
         $approval = $workflow->approve('cba', $cba, $request->user(), $request->input('notes'));
         if (! $approval['managed'] && $workflow->requiresApproval('cba', $cba, $amount)) throw ValidationException::withMessages(['approval' => 'CBA harus disubmit ke Approval Matrix sebelum approval.']);
         if ($approval['managed'] && ! $approval['completed']) return response()->json(['success' => true, 'message' => "Approval CBA tahap selesai. Menunggu approver level {$approval['next_level']}.", 'data' => $this->formatCba($cba->fresh(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation']))]);
