@@ -41,7 +41,8 @@ class AdvancedProcurementController extends Controller
     public function cbas(Request $request): JsonResponse
     {
         $query = $this->rfqListingQuery($request)->whereHas('quotations');
-        app(DataScopeService::class)->applyRelatedProjectScope($query, $request->user(), 'created_by', 'purchaseRequest');
+        // CBA viewers/panelists need to see the RFQs assigned for evaluation,
+        // even when they did not create the RFQ or own its project.
         $rfqRows = $query->latest('id')->get()->map(function ($rfq) {
             /** @var Rfq $rfq */
             return $this->formatRfq($rfq);
