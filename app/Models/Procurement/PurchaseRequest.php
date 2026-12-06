@@ -44,6 +44,7 @@ use Illuminate\Support\Carbon;
  * @property int|null $department_id
  * @property int|null $project_id
  * @property int|null $vendor_id
+ * @property array<int, int>|null $vendor_ids
  * @property string|null $decision_notes
  * @property Carbon|null $submitted_at
  * @property Carbon|null $approved_at
@@ -81,6 +82,7 @@ class PurchaseRequest extends Model
         'department_id',
         'project_id',
         'vendor_id',
+        'vendor_ids',
         'justification',
         'status',
         'procurement_route',
@@ -101,6 +103,7 @@ class PurchaseRequest extends Model
         'request_date' => 'date',
         'required_date' => 'date',
         'attachments' => 'array',
+        'vendor_ids' => 'array',
         'submitted_at' => 'datetime',
         'approved_at' => 'datetime',
         'rejected_at' => 'datetime',

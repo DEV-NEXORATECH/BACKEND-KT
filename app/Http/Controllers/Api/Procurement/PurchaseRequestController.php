@@ -162,6 +162,7 @@ class PurchaseRequestController extends Controller
             $payload['requester_id'] = $request->user()->id;
             // Requester tidak boleh menentukan vendor; penetapan vendor adalah wewenang bagian procurement
             $payload['vendor_id'] = null;
+            $payload['vendor_ids'] = [];
         }
 
         $purchaseRequest = DB::transaction(function () use ($payload, $request) {
@@ -239,6 +240,7 @@ class PurchaseRequestController extends Controller
         // Requester tidak boleh mengubah vendor; pertahankan vendor existing jika diedit oleh requester
         if (! $isProcurement) {
             $payload['vendor_id'] = $purchaseRequest->vendor_id;
+            $payload['vendor_ids'] = $purchaseRequest->vendor_ids ?: ($purchaseRequest->vendor_id ? [$purchaseRequest->vendor_id] : []);
         }
 
         $purchaseRequest = DB::transaction(function () use ($purchaseRequest, $payload, $isProcurement) {
@@ -570,6 +572,8 @@ class PurchaseRequestController extends Controller
             'department_id' => ['nullable', 'integer', 'exists:departments,id'],
             'project_id' => ['nullable', 'integer', 'exists:projects,id'],
             'vendor_id' => ['nullable', 'integer', 'exists:vendors,id'],
+            'vendor_ids' => ['nullable', 'array'],
+            'vendor_ids.*' => ['integer', 'distinct', 'exists:vendors,id'],
             'justification' => ['nullable', 'string'],
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.budget_line_id' => ['required', 'integer', 'exists:budget_lines,id'],
@@ -619,6 +623,20 @@ class PurchaseRequestController extends Controller
             $payload['lines'][$index]['currency'] = strtoupper(trim((string) ($line['currency'] ?? '')) ?: ($budgetLine->currency?->code ?: 'IDR'));
             $payload['lines'][$index]['total_amount'] = round($quantity * $unitPrice, 2);
             $payload['lines'][$index]['line_order'] = $index + 1;
+        }
+
+        $payload['vendor_ids'] = collect($payload['vendor_ids'] ?? [])
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+
+        $total = collect($payload['lines'])->sum('total_amount');
+        $requiredVendorCount = $total <= 2000000 ? 0 : ($total <= 10000000 ? 1 : ($total <= 150000000 ? 3 : 5));
+        if ($payload['vendor_ids'] !== [] && count($payload['vendor_ids']) < $requiredVendorCount) {
+            throw ValidationException::withMessages([
+                'vendor_ids' => "Nominal PR ini membutuhkan minimal {$requiredVendorCount} vendor quotation berbeda.",
+            ]);
         }
 
         // The Business Justification input is intentionally no longer shown
@@ -863,6 +881,7 @@ class PurchaseRequestController extends Controller
             'relation_no' => $purchaseRequest->project?->relation_no,
             'grant_name' => $purchaseRequest->project?->grantAgreement?->agreement_name,
             'vendor_id' => $purchaseRequest->vendor_id,
+            'vendor_ids' => $purchaseRequest->vendor_ids ?: ($purchaseRequest->vendor_id ? [$purchaseRequest->vendor_id] : []),
             'vendor_name' => $purchaseRequest->vendor?->name,
             'vendor' => $purchaseRequest->vendor ? [
                 'id' => $purchaseRequest->vendor->id,

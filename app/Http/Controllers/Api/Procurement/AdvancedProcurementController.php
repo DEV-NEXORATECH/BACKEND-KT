@@ -143,6 +143,14 @@ class AdvancedProcurementController extends Controller
             ]);
         }
 
+        $purchaseRequestVendorIds = collect($purchaseRequest->vendor_ids ?: ($purchaseRequest->vendor_id ? [$purchaseRequest->vendor_id] : []))
+            ->map(fn ($id) => (int) $id);
+        if ($purchaseRequestVendorIds->isNotEmpty() && collect($data['vendor_ids'])->diff($purchaseRequestVendorIds)->isNotEmpty()) {
+            throw ValidationException::withMessages([
+                'vendor_ids' => 'RFQ hanya boleh memakai vendor yang sudah dipilih pada Purchase Request.',
+            ]);
+        }
+
         $rfq = DB::transaction(function () use ($purchaseRequest, $data) {
             $purchaseRequest->update(['procurement_route' => 'rfq']);
             $rfq = Rfq::create([
@@ -447,8 +455,14 @@ class AdvancedProcurementController extends Controller
         $user = $request->user()->loadMissing('employee');
         $panelistNumber = (int) $data['panelist_number'];
         $assignedName = trim((string) ($cba->{'panelist_'.$panelistNumber.'_name'} ?? ''));
-        $currentName = trim((string) ($user->employee?->name ?: $user->name));
-        if ($assignedName === '' || strcasecmp($assignedName, $currentName) !== 0) {
+        $currentNames = array_filter([
+            trim((string) $user->employee?->name),
+            trim((string) $user->name),
+        ]);
+        $isAssignedPanelist = collect($currentNames)->contains(
+            fn ($name) => strcasecmp($assignedName, $name) === 0,
+        );
+        if ($assignedName === '' || ! $isAssignedPanelist) {
             abort(403, 'Hanya panelis yang ditugaskan yang dapat mengisi penilaian ini.');
         }
 
@@ -568,13 +582,26 @@ class AdvancedProcurementController extends Controller
             'payment_method' => ['required', 'in:cash,ebt'],
         ]);
 
-        $cba->load(['rfq.purchaseRequest.lines', 'purchaseRequest.lines']);
+        $cba->load(['rfq.purchaseRequest.lines', 'rfq.quotations', 'purchaseRequest.lines', 'selectedQuotation']);
         $pr = $cba->rfq?->purchaseRequest ?? $cba->purchaseRequest;
         if (! $pr) {
             throw ValidationException::withMessages(['purchase_request' => 'CBA belum terhubung ke Purchase Request.']);
         }
         if (! $cba->selected_vendor_id) {
             throw ValidationException::withMessages(['vendor' => 'Vendor wajib dipilih sebelum PO dibuat dari CBA langsung.']);
+        }
+
+        $prVendorIds = collect($pr->vendor_ids ?: ($pr->vendor_id ? [$pr->vendor_id] : []))
+            ->map(fn ($id) => (int) $id);
+        $rfqQuotationVendorIds = $cba->rfq?->quotations
+            ?->pluck('vendor_id')
+            ->map(fn ($id) => (int) $id)
+            ?? collect();
+        if ($prVendorIds->isNotEmpty() && ! $prVendorIds->contains((int) $cba->selected_vendor_id)) {
+            throw ValidationException::withMessages(['vendor' => 'Vendor PO harus berasal dari daftar vendor pada Purchase Request.']);
+        }
+        if (! $rfqQuotationVendorIds->contains((int) $cba->selected_vendor_id)) {
+            throw ValidationException::withMessages(['vendor' => 'Vendor PO harus berasal dari quotation RFQ yang sudah dinilai.']);
         }
 
         $existingPo = $pr->purchaseOrders()
@@ -662,6 +689,11 @@ class AdvancedProcurementController extends Controller
         ]);
         $quotation = $rfq->quotations()->whereKey($data['selected_quotation_id'])->firstOrFail();
         $pr = $rfq->purchaseRequest;
+        $prVendorIds = collect($pr->vendor_ids ?: ($pr->vendor_id ? [$pr->vendor_id] : []))
+            ->map(fn ($id) => (int) $id);
+        if ($prVendorIds->isNotEmpty() && ! $prVendorIds->contains((int) $quotation->vendor_id)) {
+            throw ValidationException::withMessages(['selected_quotation_id' => 'Quotation yang dipilih harus berasal dari vendor pada Purchase Request.']);
+        }
 
         $existingPo = $pr->purchaseOrders()
             ->where('status', '!=', 'cancelled')
