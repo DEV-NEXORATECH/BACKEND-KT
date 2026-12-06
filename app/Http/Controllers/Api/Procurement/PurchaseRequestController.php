@@ -445,7 +445,7 @@ class PurchaseRequestController extends Controller
                 }
             });
             $cbas = $cbaQuery->get();
-            $cbaIds = $cbas->modelKeys();
+            $cbaIds = $cbas->pluck('id')->all();
 
             $purchaseOrders = PurchaseOrder::query()
                 ->where(function ($query) use ($purchaseRequest, $rfqIds, $cbaIds) {
@@ -458,7 +458,7 @@ class PurchaseRequestController extends Controller
                     }
                 })
                 ->get();
-            $purchaseOrderIds = $purchaseOrders->modelKeys();
+            $purchaseOrderIds = $purchaseOrders->pluck('id')->all();
 
             $goodsReceipts = collect();
             if ($purchaseOrderIds) {
@@ -467,7 +467,7 @@ class PurchaseRequestController extends Controller
                     ->where('status', '!=', 'cancelled')
                     ->get();
             }
-            $goodsReceiptIds = $goodsReceipts->modelKeys();
+            $goodsReceiptIds = $goodsReceipts->pluck('id')->all();
 
             $supplierInvoices = SupplierInvoice::query()
                 ->where(function ($query) use ($purchaseRequest, $purchaseOrderIds, $goodsReceiptIds) {
@@ -503,7 +503,7 @@ class PurchaseRequestController extends Controller
                 })
                 ->where('status', '!=', 'cancelled')
                 ->update(['status' => 'cancelled']);
-            $supplierInvoiceIds = $supplierInvoices->modelKeys();
+            $supplierInvoiceIds = $supplierInvoices->pluck('id')->all();
             if ($supplierInvoiceIds) {
                 SupplierInvoice::query()->whereIn('id', $supplierInvoiceIds)->update(['status' => 'cancelled']);
             }
