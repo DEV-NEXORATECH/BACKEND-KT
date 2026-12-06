@@ -68,12 +68,12 @@ class PurchaseOrder extends Model
     use SoftDeletes, AuditTrailTrait, FiscalYearScopedTrait;
 
     protected $fillable = [
-        'fiscal_year_id', 'purchase_request_id', 'rfq_id', 'cba_id', 'vendor_id', 'po_number', 'po_date',
+        'fiscal_year_id', 'purchase_request_id', 'rfq_id', 'cba_id', 'selected_quotation_id', 'vendor_id', 'po_number', 'po_date',
         'required_delivery_date', 'delivery_method', 'payment_terms', 'payment_method', 'delivery_address',
         'supplier_company_name', 'supplier_contact_name', 'supplier_email', 'supplier_phone', 'supplier_fax', 'supplier_mobile', 'supplier_address',
         'delivery_contact_name', 'delivery_contact_email',
         'procurement_contact_name', 'procurement_contact_email', 'procurement_address',
-        'other_tax', 'other_charges', 'checked_by', 'checked_by_title', 'budget_holder_name', 'budget_holder_title',
+        'other_tax', 'other_charges', 'pr_estimated_total', 'price_variance', 'checked_by', 'checked_by_title', 'budget_holder_name', 'budget_holder_title',
         'supplier_acceptance_name', 'supplier_acceptance_title', 'contract_number', 'contract_date', 'terms',
         'status', 'attachments', 'approved_by', 'approved_at', 'created_by', 'updated_by', 'deleted_by',
     ];
@@ -81,6 +81,7 @@ class PurchaseOrder extends Model
     protected $casts = [
         'po_date' => 'date', 'required_delivery_date' => 'date', 'contract_date' => 'date',
         'other_tax' => 'decimal:2', 'other_charges' => 'decimal:2',
+        'pr_estimated_total' => 'decimal:2', 'price_variance' => 'decimal:2',
         'attachments' => 'array', 'approved_at' => 'datetime',
     ];
 
@@ -122,6 +123,16 @@ class PurchaseOrder extends Model
     public function cba(): BelongsTo
     {
         return $this->belongsTo(ComparativeBidAnalysis::class, 'cba_id');
+    }
+
+    public function selectedQuotation(): BelongsTo
+    {
+        return $this->belongsTo(VendorQuotation::class, 'selected_quotation_id');
+    }
+
+    public function scns(): HasMany
+    {
+        return $this->hasMany(SupplierContractNotification::class, 'purchase_order_id');
     }
 
     public function lines(): HasMany

@@ -17,6 +17,7 @@ use App\Models\Master\ProcurementItem;
 use App\Models\Master\BudgetLine;
 use App\Models\Master\Project;
 use App\Services\Budget\BudgetMonitoringService;
+use App\Services\Procurement\ProcurementPolicyService;
 use App\Services\Settings\SystemPolicyService;
 use App\Services\Approval\ApprovalWorkflowService;
 use Illuminate\Http\JsonResponse;
@@ -52,6 +53,7 @@ class PurchaseRequestController extends Controller
         'supplierInvoices:id,purchase_request_id,invoice_number,status,match_status,total_amount',
         'purchaseOrders:id,purchase_request_id,po_number,status,approved_at',
         'purchaseOrders.goodsReceipts:id,purchase_order_id,grn_number,status',
+        'contracts:id,purchase_request_id,contract_number,status,total_value,payment_method',
         'scns:id,purchase_request_id,scn_number,status,issued_at',
     ];
 
@@ -633,8 +635,15 @@ class PurchaseRequestController extends Controller
             ->values()
             ->all();
 
-        $total = collect($payload['lines'])->sum('total_amount');
-        $requiredVendorCount = $total <= 2000000 ? 0 : ($total <= 10000000 ? 1 : ($total <= 150000000 ? 3 : 5));
+        $total = round((float) collect($payload['lines'])->sum('total_amount'), 2);
+        if ($total <= ProcurementPolicyService::TIER_1_MAX) {
+            throw ValidationException::withMessages([
+                'lines' => 'Nominal 0 – Rp 2.000.000 (Tier 1) tidak menggunakan Purchase Request. Gunakan langsung Direct Receipt/Invoice (Cash / EBT).',
+            ]);
+        }
+
+        $policy = app(ProcurementPolicyService::class)->resolve($total);
+        $requiredVendorCount = (int) $policy['min_quotes'];
         if ($payload['vendor_ids'] !== [] && count($payload['vendor_ids']) < $requiredVendorCount) {
             throw ValidationException::withMessages([
                 'vendor_ids' => "Nominal PR ini membutuhkan minimal {$requiredVendorCount} vendor quotation berbeda.",
@@ -783,67 +792,49 @@ class PurchaseRequestController extends Controller
         $types = $purchaseRequest->lines
             ->map(fn ($line) => strtolower((string) ($line->item_type ?: $line->procurementItem?->item_type ?: 'goods')))
             ->unique()
-            ->values();
+            ->values()
+            ->all();
 
-        $fulfillment = $types->contains(fn ($type) => in_array($type, ['service', 'hotel'], true)) ? 'SCN' : 'GRN';
-        if ($total <= 2000000) {
-            $route = 'direct_receipt';
-            $requirement = 'Receipt/Invoice · Cash / EBT';
-        } elseif ($total <= 10000000) {
-            $route = 'direct_single_quote';
-            $requirement = 'Purchase Request · Single Quote · PO/Contract · Receipt/Invoice · GRN/SCN';
-        } elseif ($total <= 50000000) {
-            $route = 'limited_tender_three_quotations';
-            $requirement = 'Purchase Request · Minimum 3 Vendor Quotations · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
-        } elseif ($total <= 150000000) {
-            $route = 'rfq_three_quotations_cba';
-            $requirement = 'Purchase Request · Minimum 3 Vendor Quotations · CBA · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
-        } elseif ($total <= 250000000) {
-            $route = 'rfq_five_quotations_cba';
-            $requirement = 'Purchase Request · Minimum 5 Vendor Quotations · CBA · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
-        } else {
-            $route = 'open_tender_cba';
-            $requirement = 'Open Tender · 5 Tender Committee · Minimum 5 Vendor Quotations · CBA · Justification · PO/Contract · Receipt/Invoice · GRN/SCN';
-        }
+        $isCompleted = $purchaseRequest->status === 'cancelled'
+            || $purchaseRequest->supplierInvoices->contains(fn ($inv) => in_array($inv->status, ['paid', 'posted'], true))
+            || $purchaseRequest->contracts->contains(fn ($contract) => $contract->status === 'completed');
 
-        return [
-            'item_types' => $types,
-            'total_amount' => $total,
-            'route' => $route,
-            'requires_cba' => in_array($route, ['rfq_three_quotations_cba', 'rfq_five_quotations_cba', 'open_tender_cba'], true),
-            'requirement' => $requirement,
-            'fulfillment' => $fulfillment,
-        ];
+        return app(ProcurementPolicyService::class)->resolve(
+            $total,
+            $types,
+            $purchaseRequest->request_date ?: $purchaseRequest->created_at,
+            $isCompleted,
+        );
     }
 
     private function procurementRouteLabel(PurchaseRequest $purchaseRequest, array $checklist): string
     {
+        if ($purchaseRequest->procurement_route === 'waiver') {
+            return 'Waiver · Justification · Approval Pengurus · EBT';
+        }
         if ($checklist['route'] === 'direct_receipt' && ! $purchaseRequest->procurement_route) {
             return 'Direct · Receipt/Invoice · Cash/EBT';
         }
         if ($checklist['route'] === 'direct_single_quote') {
-            return 'Direct · 1 Quotation · PO/Contract';
+            return 'Direct · Single Quote · PO/Contract · EBT';
         }
         if ($checklist['route'] === 'limited_tender_three_quotations') {
-            return 'Limited Tender · 3 Quotations · PO/Contract';
+            return 'Limited Tender · Min. 3 Quotations · PO/Contract · EBT';
         }
 
         return match ($purchaseRequest->procurement_route) {
-            'waiver' => 'Waiver · Justification · Approval Pengurus',
             'rfq' => match ($checklist['route']) {
-                'open_tender_cba' => 'Open Tender · 5 Quotations · CBA · 5 Committee Members',
-                'rfq_five_quotations_cba' => 'RFQ · 5 Quotations · CBA',
-                'rfq_three_quotations_cba' => 'RFQ · 3 Quotations · CBA',
-                default => 'RFQ · 1 Quotation · PO/Contract',
+                'open_tender_cba' => 'Open Tender · Min. 5 Quotations · CBA · 5 Committee Members · EBT',
+                'rfq_five_quotations_cba' => 'Limited Tender · Min. 5 Quotations · CBA · EBT',
+                'rfq_three_quotations_cba' => 'Limited Tender · Min. 3 Quotations · CBA · EBT',
+                default => 'Direct · Single Quote · PO/Contract · EBT',
             },
-            'direct_po' => 'Direct PO / PO Contract',
+            'direct_po' => 'Direct PO / PO Contract · EBT',
             'direct_receipt' => 'Direct · Receipt/Invoice · Cash/EBT',
             default => match ($checklist['route']) {
-                'direct_po' => 'Direct PO / PO Contract',
-                'rfq_one_quotation' => 'RFQ · 1 Quotation · PO/Contract',
-                'rfq_three_quotations_cba' => 'RFQ · 3 Quotations · CBA',
-                'rfq_five_quotations_cba' => 'RFQ · 5 Quotations · CBA',
-                default => 'Open Tender · 5 Quotations · CBA · 5 Committee Members',
+                'rfq_three_quotations_cba' => 'Limited Tender · Min. 3 Quotations · CBA · EBT',
+                'rfq_five_quotations_cba' => 'Limited Tender · Min. 5 Quotations · CBA · EBT',
+                default => 'Open Tender · Min. 5 Quotations · CBA · 5 Committee Members · EBT',
             },
         };
     }
@@ -920,6 +911,13 @@ class PurchaseRequestController extends Controller
                     'grn_number' => $grn->grn_number,
                     'status' => $grn->status,
                 ])->values(),
+            ])->values(),
+            'contracts' => $purchaseRequest->contracts->map(fn ($contract) => [
+                'id' => $contract->id,
+                'contract_number' => $contract->contract_number,
+                'status' => $contract->status,
+                'total_value' => $contract->total_value,
+                'payment_method' => $contract->payment_method,
             ])->values(),
             'supplier_invoices' => $purchaseRequest->supplierInvoices->map(fn ($invoice) => [
                 'id' => $invoice->id,

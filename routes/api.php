@@ -276,7 +276,10 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('po-amendments/{poAmendment}/approve', [ProcurementFulfillmentController::class, 'approveAmendment'])->middleware('permission:procurement.po.approve');
         Route::post('purchase-orders/{purchaseOrder}/vendor-evaluations', [ProcurementFulfillmentController::class, 'evaluateVendor'])->middleware('permission:procurement.po.approve');
         Route::post('purchase-orders/{purchaseOrder}/goods-receipts', [ProcurementFulfillmentController::class, 'createGrn'])->middleware('permission:procurement.grn.create');
+        Route::post('contracts/{contract}/goods-receipts', [ProcurementFulfillmentController::class, 'createGrnForContract'])->middleware('permission:procurement.grn.create');
         Route::post('purchase-orders/{purchaseOrder}/supplier-invoices', [ProcurementFulfillmentController::class, 'createInvoice'])->middleware('permission:procurement.invoice.create');
+        Route::post('contracts/{contract}/supplier-invoices', [ProcurementFulfillmentController::class, 'createInvoiceForContract'])->middleware('permission:procurement.invoice.create');
+        Route::post('direct-invoices', [ProcurementFulfillmentController::class, 'createStandaloneDirectInvoice'])->middleware('permission:procurement.invoice.create');
         Route::post('purchase-requests/{purchaseRequest}/direct-invoice', [ProcurementFulfillmentController::class, 'createDirectInvoice'])->middleware('permission:procurement.invoice.create');
         Route::post('supplier-invoices/{supplierInvoice}/three-way-match', [ProcurementFulfillmentController::class, 'threeWayMatch'])->middleware('permission:procurement.invoice.match');
         Route::get('rfqs', [AdvancedProcurementController::class, 'rfqs'])->middleware('permission:procurement.rfq.view');

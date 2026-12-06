@@ -3,9 +3,12 @@
 namespace Tests\Feature;
 
 use App\Models\Budget\BudgetCommitment;
+use App\Models\Master\ApprovalMatrix;
 use App\Models\Master\BudgetCategory;
 use App\Models\Master\BudgetLine;
+use App\Models\Master\Vendor;
 use App\Models\Permission;
+use App\Models\Procurement\ProcurementWaiver;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -15,16 +18,16 @@ class PurchaseRequestWorkflowTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_pr_auto_submits_then_creates_and_approves_direct_po(): void
+    public function test_pr_auto_submits_then_creates_and_approves_waiver_po(): void
     {
-        [$user, $budgetLine] = $this->fixture([
+        [$requester, $approver, $budgetLine] = $this->fixture([
             'procurement.pr.create',
             'procurement.pr.approve',
             'procurement.po.create',
             'procurement.po.approve',
         ]);
 
-        $pr = $this->actingAs($user, 'sanctum')
+        $pr = $this->actingAs($requester, 'sanctum')
             ->postJson('/api/v1/procurement/purchase-requests', [
                 'request_date' => '2026-09-20',
                 'lines' => [[
@@ -32,42 +35,59 @@ class PurchaseRequestWorkflowTest extends TestCase
                     'item_description' => 'Office supplies',
                     'item_type' => 'goods',
                     'quantity' => 1,
-                    'unit_price' => 250,
+                    'unit_price' => 3000000,
                 ]],
             ])
             ->assertCreated()
             ->assertJsonPath('data.status', 'submitted')
             ->json('data');
 
-        $this->postJson("/api/v1/procurement/purchase-requests/{$pr['id']}/approve")
+        $this->actingAs($approver, 'sanctum')
+            ->postJson("/api/v1/procurement/purchase-requests/{$pr['id']}/approve")
             ->assertOk()
             ->assertJsonPath('data.status', 'approved');
 
-        $po = $this->postJson("/api/v1/procurement/purchase-requests/{$pr['id']}/purchase-orders", [
-            'po_number' => 'PO-E2E-001',
-            'po_date' => '2026-09-20',
-            'supplier_company_name' => 'Test Supplier',
-            'terms' => 'Net 30',
-        ])
+        $waiver = $this->actingAs($approver, 'sanctum')
+            ->postJson('/api/v1/procurement/waivers', [
+                'purchase_request_id' => $pr['id'],
+                'total_amount' => 3000000,
+                'description' => 'Sole vendor waiver',
+                'justification' => 'Only one certified vendor available in the field region.',
+            ])
             ->assertCreated()
-            ->assertJsonPath('data.status', 'submitted')
             ->json('data');
 
-        $this->postJson("/api/v1/procurement/purchase-orders/{$po['id']}/approve")
+        ProcurementWaiver::whereKey($waiver['id'])->update(['status' => 'approved']);
+
+        $po = $this->actingAs($approver, 'sanctum')
+            ->postJson("/api/v1/procurement/purchase-requests/{$pr['id']}/purchase-orders", [
+                'po_number' => 'PO-E2E-001',
+                'po_date' => '2026-09-20',
+                'payment_method' => 'ebt',
+                'supplier_company_name' => 'Test Supplier',
+                'terms' => 'Net 30',
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'submitted')
+            ->assertJsonPath('data.payment_method', 'ebt')
+            ->json('data');
+
+        $this->actingAs($approver, 'sanctum')
+            ->postJson("/api/v1/procurement/purchase-orders/{$po['id']}/approve")
             ->assertOk()
             ->assertJsonPath('data.status', 'approved');
     }
 
     public function test_approved_purchase_request_creates_budget_commitment(): void
     {
-        [$user, $budgetLine] = $this->fixture([
+        [$requester, $approver, $budgetLine] = $this->fixture([
             'procurement.pr.create',
             'procurement.pr.submit',
             'procurement.pr.approve',
             'procurement.pr.view',
         ]);
 
-        $purchaseRequestId = $this->actingAs($user, 'sanctum')
+        $purchaseRequestId = $this->actingAs($requester, 'sanctum')
             ->postJson('/api/v1/procurement/purchase-requests', [
                 'request_date' => '2026-09-20',
                 'required_date' => '2026-09-27',
@@ -95,7 +115,7 @@ class PurchaseRequestWorkflowTest extends TestCase
                     'currency' => 'IDR',
                     'item_type' => 'goods',
                     'quantity' => 2,
-                    'unit_price' => 100,
+                    'unit_price' => 1500000,
                 ]],
             ])
             ->assertCreated()
@@ -109,31 +129,33 @@ class PurchaseRequestWorkflowTest extends TestCase
             ->assertJsonPath('data.lines.0.currency', 'IDR')
             ->json('data.id');
 
-        $this->get("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/pdf")
+        $this->actingAs($requester, 'sanctum')
+            ->get("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/pdf")
             ->assertOk()
             ->assertDownload();
 
-        $this->postJson("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/approve")
+        $this->actingAs($approver, 'sanctum')
+            ->postJson("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/approve")
             ->assertOk()
             ->assertJsonPath('data.status', 'approved');
 
         $this->assertDatabaseHas('budget_commitments', [
             'budget_line_id' => $budgetLine->id,
             'source_id' => $purchaseRequestId,
-            'amount' => 200,
+            'amount' => 3000000,
             'status' => 'open',
         ]);
     }
 
     public function test_purchase_request_approval_blocks_over_budget_commitment(): void
     {
-        [$user, $budgetLine] = $this->fixture([
+        [$requester, $approver, $budgetLine] = $this->fixture([
             'procurement.pr.create',
             'procurement.pr.submit',
             'procurement.pr.approve',
-        ], 100);
+        ], 2500000);
 
-        $purchaseRequestId = $this->actingAs($user, 'sanctum')
+        $purchaseRequestId = $this->actingAs($requester, 'sanctum')
             ->postJson('/api/v1/procurement/purchase-requests', [
                 'request_date' => '2026-09-20',
                 'justification' => 'Over budget request',
@@ -142,61 +164,32 @@ class PurchaseRequestWorkflowTest extends TestCase
                     'item_description' => 'Large equipment',
                     'item_type' => 'goods',
                     'quantity' => 2,
-                    'unit_price' => 100,
+                    'unit_price' => 1500000,
                 ]],
             ])
             ->assertCreated()
             ->json('data.id');
 
-        $this->postJson("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/approve")
+        $this->actingAs($approver, 'sanctum')
+            ->postJson("/api/v1/procurement/purchase-requests/{$purchaseRequestId}/approve")
             ->assertUnprocessable();
 
         $this->assertSame(0, BudgetCommitment::query()->count());
     }
 
-    private function fixture(array $permissions, float $budgetAmount = 1000): array
-    {
-        $role = Role::create(['name' => 'PR Role', 'slug' => 'pr-role']);
-        foreach ($permissions as $permission) {
-            $role->permissions()->attach(Permission::create([
-                'name' => $permission,
-                'slug' => $permission,
-            ]));
-        }
-
-        $user = User::factory()->create(['role_id' => $role->id]);
-        $category = BudgetCategory::create([
-            'code' => 'PROC',
-            'name' => 'Procurement',
-            'is_active' => true,
-        ]);
-        $budgetLine = BudgetLine::create([
-            'budget_category_id' => $category->id,
-            'line_code' => 'PROC-001',
-            'description' => 'Procurement budget',
-            'unit_price' => $budgetAmount,
-            'quantity' => 1,
-            'total_amount' => $budgetAmount,
-            'is_active' => true,
-        ]);
-
-        return [$user, $budgetLine];
-    }
-
     public function test_requester_cannot_assign_or_change_vendor_in_pr(): void
     {
-        [$requester, $budgetLine] = $this->fixture([
+        [$requester, , $budgetLine] = $this->fixture([
             'procurement.pr.create',
             'procurement.pr.update',
             'procurement.pr.view',
         ]);
 
-        $vendor = \App\Models\Master\Vendor::create([
+        $vendor = Vendor::create([
             'name' => 'PT Test Vendor Mandiri',
             'type' => 'company',
         ]);
 
-        // 1. Requester creates PR with vendor_id sent -> backend must ignore/clear vendor_id
         $response = $this->actingAs($requester, 'sanctum')
             ->postJson('/api/v1/procurement/purchase-requests', [
                 'request_date' => '2026-09-20',
@@ -206,7 +199,7 @@ class PurchaseRequestWorkflowTest extends TestCase
                     'item_description' => 'ATK dan supplies',
                     'item_type' => 'goods',
                     'quantity' => 1,
-                    'unit_price' => 50000,
+                    'unit_price' => 3000000,
                 ]],
             ])
             ->assertCreated();
@@ -214,7 +207,6 @@ class PurchaseRequestWorkflowTest extends TestCase
         $prId = $response->json('data.id');
         $this->assertNull($response->json('data.vendor_id'), 'Requester PR cannot set vendor_id upon PR creation.');
 
-        // 2. Requester tries to update PR and supply vendor_id -> backend must retain null
         $this->actingAs($requester, 'sanctum')
             ->putJson("/api/v1/procurement/purchase-requests/{$prId}", [
                 'request_date' => '2026-09-21',
@@ -224,15 +216,15 @@ class PurchaseRequestWorkflowTest extends TestCase
                     'item_description' => 'ATK dan supplies updated',
                     'item_type' => 'goods',
                     'quantity' => 2,
-                    'unit_price' => 50000,
+                    'unit_price' => 3000000,
                 ]],
             ])
-            ->assertForbidden();
+            ->assertUnprocessable();
     }
 
     public function test_procurement_staff_can_assign_and_change_vendor_in_pr(): void
     {
-        [$procurementStaff, $budgetLine] = $this->fixture([
+        [$procurementStaff, , $budgetLine] = $this->fixture([
             'procurement.pr.create',
             'procurement.pr.update',
             'procurement.pr.view',
@@ -240,17 +232,16 @@ class PurchaseRequestWorkflowTest extends TestCase
             'procurement.rfq.create',
         ]);
 
-        $vendor1 = \App\Models\Master\Vendor::create([
+        $vendor1 = Vendor::create([
             'name' => 'PT Vendor Rekanan A',
             'type' => 'company',
         ]);
 
-        $vendor2 = \App\Models\Master\Vendor::create([
+        $vendor2 = Vendor::create([
             'name' => 'PT Vendor Rekanan B',
             'type' => 'company',
         ]);
 
-        // 1. Procurement staff creates PR with vendor_id -> allowed
         $response = $this->actingAs($procurementStaff, 'sanctum')
             ->postJson('/api/v1/procurement/purchase-requests', [
                 'request_date' => '2026-09-20',
@@ -268,7 +259,6 @@ class PurchaseRequestWorkflowTest extends TestCase
         $prId = $response->json('data.id');
         $this->assertEquals($vendor1->id, $response->json('data.vendor_id'));
 
-        // 2. Procurement staff updates vendor_id to vendor2 -> allowed
         $updateResponse = $this->actingAs($procurementStaff, 'sanctum')
             ->putJson("/api/v1/procurement/purchase-requests/{$prId}", [
                 'request_date' => '2026-09-20',
@@ -284,5 +274,46 @@ class PurchaseRequestWorkflowTest extends TestCase
             ->assertOk();
 
         $this->assertEquals($vendor2->id, $updateResponse->json('data.vendor_id'));
+    }
+
+    private function fixture(array $permissions, float $budgetAmount = 50000000): array
+    {
+        $requesterRole = Role::create(['name' => 'PR Role', 'slug' => 'pr-role']);
+        $approverRole = Role::create(['name' => 'PR Approver', 'slug' => 'super-admin']);
+        foreach ($permissions as $permission) {
+            $perm = Permission::firstOrCreate(['slug' => $permission], ['name' => $permission]);
+            $requesterRole->permissions()->syncWithoutDetaching([$perm->id]);
+            $approverRole->permissions()->syncWithoutDetaching([$perm->id]);
+        }
+
+        $requester = User::factory()->create(['role_id' => $requesterRole->id, 'is_active' => true]);
+        $approver = User::factory()->create(['role_id' => $approverRole->id, 'is_active' => true]);
+
+        ApprovalMatrix::create([
+            'module' => 'procurement',
+            'level' => 1,
+            'min_amount' => 0,
+            'max_amount' => 999999999999,
+            'approver_role_id' => $approverRole->id,
+            'approver_user_id' => $approver->id,
+            'is_active' => true,
+        ]);
+
+        $category = BudgetCategory::create([
+            'code' => 'PROC',
+            'name' => 'Procurement',
+            'is_active' => true,
+        ]);
+        $budgetLine = BudgetLine::create([
+            'budget_category_id' => $category->id,
+            'line_code' => 'PROC-001',
+            'description' => 'Procurement budget',
+            'unit_price' => $budgetAmount,
+            'quantity' => 1,
+            'total_amount' => $budgetAmount,
+            'is_active' => true,
+        ]);
+
+        return [$requester, $approver, $budgetLine];
     }
 }

@@ -21,6 +21,10 @@ class Contract extends Model
 
     protected $fillable = [
         'fiscal_year_id',
+        'purchase_request_id',
+        'rfq_id',
+        'cba_id',
+        'selected_quotation_id',
         'contract_number',
         'contract_type',
         'title',
@@ -34,10 +38,14 @@ class Contract extends Model
         'start_date',
         'end_date',
         'total_value',
+        'pr_estimated_total',
+        'price_variance',
         'currency',
         'status',
         'payment_terms',
+        'payment_method',
         'scope_of_work',
+        'justification_of_decision',
         'notes',
         'attachments',
         'signature_path',
@@ -50,6 +58,8 @@ class Contract extends Model
         'start_date' => 'date',
         'end_date' => 'date',
         'total_value' => 'decimal:2',
+        'pr_estimated_total' => 'decimal:2',
+        'price_variance' => 'decimal:2',
         'attachments' => 'array',
     ];
 
@@ -76,5 +86,40 @@ class Contract extends Model
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function purchaseRequest(): BelongsTo
+    {
+        return $this->belongsTo(PurchaseRequest::class);
+    }
+
+    public function rfq(): BelongsTo
+    {
+        return $this->belongsTo(Rfq::class, 'rfq_id');
+    }
+
+    public function cba(): BelongsTo
+    {
+        return $this->belongsTo(ComparativeBidAnalysis::class, 'cba_id');
+    }
+
+    public function selectedQuotation(): BelongsTo
+    {
+        return $this->belongsTo(VendorQuotation::class, 'selected_quotation_id');
+    }
+
+    public function goodsReceipts(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(GoodsReceipt::class, 'contract_id');
+    }
+
+    public function scns(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(SupplierContractNotification::class, 'contract_id');
+    }
+
+    public function supplierInvoices(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(SupplierInvoice::class, 'contract_id');
     }
 }

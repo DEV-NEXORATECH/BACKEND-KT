@@ -20,7 +20,7 @@ class GoodsReceipt extends Model
     use SoftDeletes, AuditTrailTrait, FiscalYearScopedTrait;
 
     protected $fillable = [
-        'fiscal_year_id', 'purchase_order_id', 'grn_number', 'receipt_date', 'supplier_waybill_number',
+        'fiscal_year_id', 'purchase_order_id', 'contract_id', 'grn_number', 'receipt_date', 'supplier_waybill_number',
         'receiving_location', 'donor_name', 'acceptable_for_payment', 'remarks', 'receipt_by_name',
         'receipt_by_position', 'requester_name', 'requester_position', 'notes', 'status', 'attachments',
         'received_by', 'received_at', 'created_by', 'updated_by', 'deleted_by',
@@ -31,6 +31,11 @@ class GoodsReceipt extends Model
     public function purchaseOrder(): BelongsTo
     {
         return $this->belongsTo(PurchaseOrder::class);
+    }
+
+    public function contract(): BelongsTo
+    {
+        return $this->belongsTo(Contract::class, 'contract_id');
     }
 
     public function lines(): HasMany

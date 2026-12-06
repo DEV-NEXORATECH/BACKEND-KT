@@ -4,10 +4,12 @@ namespace App\Http\Controllers\Api\Procurement;
 
 use App\Http\Controllers\Controller;
 use App\Models\Procurement\ComparativeBidAnalysis;
+use App\Models\Procurement\Contract;
 use App\Models\Procurement\PurchaseOrder;
 use App\Models\Procurement\PurchaseRequest;
 use App\Models\Procurement\Rfq;
 use App\Models\Procurement\VendorQuotation;
+use App\Services\Procurement\ProcurementPolicyService;
 use App\Services\Rbac\DataScopeService;
 use App\Services\Approval\ApprovalWorkflowService;
 use Illuminate\Http\JsonResponse;
@@ -19,16 +21,15 @@ use Symfony\Component\HttpFoundation\Response;
 
 class AdvancedProcurementController extends Controller
 {
-    private function procurementThreshold(float $amount): array
+    private function procurementThreshold(float $amount, ?PurchaseRequest $purchaseRequest = null): array
     {
-        return match (true) {
-            $amount <= 2000000 => ['process' => 'direct_po', 'min_quotes' => 0, 'requires_cba' => false],
-            $amount <= 10000000 => ['process' => 'rfq', 'min_quotes' => 1, 'requires_cba' => false],
-            $amount <= 50000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => false],
-            $amount <= 150000000 => ['process' => 'limited_tender', 'min_quotes' => 3, 'requires_cba' => true],
-            $amount <= 250000000 => ['process' => 'limited_tender', 'min_quotes' => 5, 'requires_cba' => true],
-            default => ['process' => 'open_tender', 'min_quotes' => 5, 'requires_cba' => true, 'tender_committee_size' => 5],
-        };
+        $itemTypes = $purchaseRequest?->lines
+            ?->map(fn ($line) => strtolower((string) ($line->item_type ?: 'goods')))
+            ->all() ?? [];
+        $referenceDate = $purchaseRequest?->request_date ?: $purchaseRequest?->created_at;
+        $isCompleted = $purchaseRequest ? $purchaseRequest->status === 'cancelled' : false;
+
+        return app(ProcurementPolicyService::class)->resolve($amount, $itemTypes, $referenceDate, $isCompleted);
     }
 
     public function rfqs(Request $request): JsonResponse
@@ -135,7 +136,7 @@ class AdvancedProcurementController extends Controller
 
         $policy = $this->procurementThreshold((float) $purchaseRequest->total_amount);
         if ($policy['min_quotes'] === 0) {
-            throw ValidationException::withMessages(['status' => 'Nilai PR sampai Rp2.000.000 menggunakan Direct PO, bukan RFQ.']);
+            throw ValidationException::withMessages(['status' => 'Nominal 0 – Rp 2.000.000 (Tier 1) menggunakan Direct Receipt/Invoice, bukan RFQ.']);
         }
         if (count($data['vendor_ids']) < $policy['min_quotes']) {
             throw ValidationException::withMessages([
@@ -225,9 +226,9 @@ class AdvancedProcurementController extends Controller
                 'vendor_id' => 'Vendor ini sudah memiliki quotation pada RFQ ini. Pilih vendor lain.',
             ]);
         }
-        if ($rfq->quotations()->count() >= $policy['min_quotes']) {
+        if ($policy['max_quotes'] !== null && $rfq->quotations()->count() >= $policy['max_quotes']) {
             throw ValidationException::withMessages([
-                'quotations' => "Route procurement ini hanya membutuhkan {$policy['min_quotes']} quotation.",
+                'quotations' => "Tier {$policy['tier']} (Single Quote) hanya mengizinkan maksimal {$policy['max_quotes']} quotation.",
             ]);
         }
 
@@ -611,20 +612,33 @@ class AdvancedProcurementController extends Controller
             throw ValidationException::withMessages(['approval' => 'PO belum dapat dibuat sebelum seluruh approval CBA selesai.']);
         }
         $data = $request->validate([
+            'issue_type' => ['nullable', 'in:po,contract'],
             'po_date' => ['required', 'date'],
             'contract_number' => ['nullable', 'string', 'max:80'],
+            'contract_title' => ['nullable', 'string', 'max:255'],
+            'contract_type' => ['nullable', 'string', 'max:50'],
             'contract_date' => ['nullable', 'date'],
+            'contract_end_date' => ['nullable', 'date'],
             'terms' => ['nullable', 'string'],
-            'payment_method' => ['required', 'in:cash,ebt'],
+            'payment_method' => ['required', 'in:ebt'],
+        ], [
+            'payment_method.in' => 'Transaksi di atas Rp 2.000.000 hanya diperbolehkan menggunakan metode pembayaran EBT.',
         ]);
 
-        $cba->load(['rfq.purchaseRequest.lines', 'rfq.quotations', 'purchaseRequest.lines', 'selectedQuotation']);
+        $cba->load([
+            'rfq.purchaseRequest.lines.budgetLine.currency',
+            'rfq.purchaseRequest.project.grantAgreement.donor',
+            'rfq.quotations',
+            'purchaseRequest.lines.budgetLine.currency',
+            'purchaseRequest.project.grantAgreement.donor',
+            'selectedQuotation.vendor',
+        ]);
         $pr = $cba->rfq?->purchaseRequest ?? $cba->purchaseRequest;
         if (! $pr) {
             throw ValidationException::withMessages(['purchase_request' => 'CBA belum terhubung ke Purchase Request.']);
         }
-        if (! $cba->selected_vendor_id) {
-            throw ValidationException::withMessages(['vendor' => 'Vendor wajib dipilih sebelum PO dibuat dari CBA langsung.']);
+        if (! $cba->selected_vendor_id || ! $cba->selectedQuotation) {
+            throw ValidationException::withMessages(['vendor' => 'Vendor dan quotation pemenang wajib dipilih sebelum PO/Contract dibuat dari CBA.']);
         }
 
         $prVendorIds = collect($pr->vendor_ids ?: ($pr->vendor_id ? [$pr->vendor_id] : []))
@@ -634,96 +648,55 @@ class AdvancedProcurementController extends Controller
             ->map(fn ($id) => (int) $id)
             ?? collect();
         if ($prVendorIds->isNotEmpty() && ! $prVendorIds->contains((int) $cba->selected_vendor_id)) {
-            throw ValidationException::withMessages(['vendor' => 'Vendor PO harus berasal dari daftar vendor pada Purchase Request.']);
+            throw ValidationException::withMessages(['vendor' => 'Vendor PO/Contract harus berasal dari daftar vendor pada Purchase Request.']);
         }
-        if (! $rfqQuotationVendorIds->contains((int) $cba->selected_vendor_id)) {
-            throw ValidationException::withMessages(['vendor' => 'Vendor PO harus berasal dari quotation RFQ yang sudah dinilai.']);
-        }
-
-        $existingPo = $pr->purchaseOrders()
-            ->where('status', '!=', 'cancelled')
-            ->latest('id')
-            ->with(['vendor:id,code,name', 'lines'])
-            ->first();
-        if ($existingPo) {
-            return response()->json([
-                'success' => true,
-                'message' => 'PO untuk PR ini sudah tersedia.',
-                'data' => [
-                    'id' => $existingPo->id,
-                    'po_number' => $existingPo->po_number,
-                    'contract_number' => $existingPo->contract_number,
-                    'vendor_name' => $existingPo->vendor?->name,
-                    'status' => $existingPo->status,
-                    'total_amount' => $existingPo->total_amount,
-                    'lines' => $existingPo->lines,
-                ],
-            ]);
+        if ($rfqQuotationVendorIds->isNotEmpty() && ! $rfqQuotationVendorIds->contains((int) $cba->selected_vendor_id)) {
+            throw ValidationException::withMessages(['vendor' => 'Vendor PO/Contract harus berasal dari quotation RFQ yang sudah dinilai.']);
         }
 
-        $po = DB::transaction(function () use ($cba, $pr, $data) {
-            $po = PurchaseOrder::create([
-                'purchase_request_id' => $pr->id,
-                'rfq_id' => $cba->rfq_id,
-                'cba_id' => $cba->id,
-                'vendor_id' => $cba->selected_vendor_id,
-                'po_number' => $this->nextPoNumber(),
-                'contract_number' => $data['contract_number'] ?? null,
-                'po_date' => $data['po_date'],
-                'contract_date' => $data['contract_date'] ?? null,
-                'payment_method' => $data['payment_method'],
-                'terms' => $data['terms'] ?? $cba->selectedQuotation?->terms,
-                'status' => 'draft',
-                'created_by' => request()->user()->id,
-            ]);
-
-            foreach ($pr->lines as $line) {
-                $po->lines()->create([
-                    'purchase_request_line_id' => $line->id,
-                    'budget_line_id' => $line->budget_line_id,
-                    'item_description' => $line->item_description,
-                    'quantity' => $line->quantity,
-                    'unit_price' => $line->unit_price,
-                    'total_amount' => $line->total_amount,
-                    'line_order' => $line->line_order,
-                ]);
-            }
-
-            return $po->load(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']);
-        });
-
-        return response()->json(['success' => true, 'message' => 'PO/Contract berhasil dibuat dari CBA.', 'data' => [
-            'id' => $po->id,
-            'po_number' => $po->po_number,
-            'contract_number' => $po->contract_number,
-            'vendor_name' => $po->vendor?->name,
-            'status' => $po->status,
-            'total_amount' => $po->total_amount,
-            'lines' => $po->lines,
-        ]], Response::HTTP_CREATED);
+        $issueType = $data['issue_type'] ?? 'po';
+        return $this->issuePoOrContract(
+            $pr,
+            $cba->rfq,
+            $cba,
+            $cba->selectedQuotation,
+            $data,
+            $issueType,
+            $cba->selection_reason,
+        );
     }
 
     public function createPoFromRfq(Rfq $rfq, Request $request): JsonResponse
     {
-        $rfq->load(['purchaseRequest.lines', 'quotations']);
+        $rfq->load([
+            'purchaseRequest.lines.budgetLine.currency',
+            'purchaseRequest.project.grantAgreement.donor',
+            'quotations.vendor',
+        ]);
         $amount = (float) ($rfq->purchaseRequest?->total_amount ?? 0);
-        $policy = $this->procurementThreshold($amount);
-        if ($amount <= 2000000 || $policy['requires_cba']) {
-            throw ValidationException::withMessages(['status' => 'Threshold ini tidak menggunakan jalur PO langsung dari RFQ.']);
+        $policy = $this->procurementThreshold($amount, $rfq->purchaseRequest);
+        if ($amount <= ProcurementPolicyService::TIER_1_MAX || $policy['requires_cba']) {
+            throw ValidationException::withMessages(['status' => 'Threshold ini tidak menggunakan jalur PO/Contract langsung dari RFQ.']);
         }
         if ($rfq->quotations()->count() < $policy['min_quotes']) {
             throw ValidationException::withMessages(['quotations' => "Minimal {$policy['min_quotes']} quotation harus tercatat sebelum PO/Contract."]);
         }
         $data = $request->validate([
+            'issue_type' => ['nullable', 'in:po,contract'],
             'selected_quotation_id' => ['required', 'integer', 'exists:vendor_quotations,id'],
-            'justification_of_decision' => [$amount > 10000000 ? 'required' : 'nullable', 'string', 'max:2000'],
+            'justification_of_decision' => [$amount > ProcurementPolicyService::TIER_2_MAX ? 'required' : 'nullable', 'string', 'max:2000'],
             'po_date' => ['required', 'date'],
             'contract_number' => ['nullable', 'string', 'max:80'],
+            'contract_title' => ['nullable', 'string', 'max:255'],
+            'contract_type' => ['nullable', 'string', 'max:50'],
             'contract_date' => ['nullable', 'date'],
+            'contract_end_date' => ['nullable', 'date'],
             'terms' => ['nullable', 'string'],
-            'payment_method' => ['required', 'in:cash,ebt'],
+            'payment_method' => ['required', 'in:ebt'],
+        ], [
+            'payment_method.in' => 'Transaksi di atas Rp 2.000.000 hanya diperbolehkan menggunakan metode pembayaran EBT.',
         ]);
-        $quotation = $rfq->quotations()->whereKey($data['selected_quotation_id'])->firstOrFail();
+        $quotation = $rfq->quotations()->with('vendor')->whereKey($data['selected_quotation_id'])->firstOrFail();
         $pr = $rfq->purchaseRequest;
         $prVendorIds = collect($pr->vendor_ids ?: ($pr->vendor_id ? [$pr->vendor_id] : []))
             ->map(fn ($id) => (int) $id);
@@ -731,63 +704,254 @@ class AdvancedProcurementController extends Controller
             throw ValidationException::withMessages(['selected_quotation_id' => 'Quotation yang dipilih harus berasal dari vendor pada Purchase Request.']);
         }
 
+        $issueType = $data['issue_type'] ?? 'po';
+        return $this->issuePoOrContract(
+            $pr,
+            $rfq,
+            null,
+            $quotation,
+            $data,
+            $issueType,
+            $data['justification_of_decision'] ?? null,
+        );
+    }
+
+    private function issuePoOrContract(
+        PurchaseRequest $pr,
+        ?Rfq $rfq,
+        ?ComparativeBidAnalysis $cba,
+        VendorQuotation $quotation,
+        array $data,
+        string $issueType,
+        ?string $justification,
+    ): JsonResponse {
         $existingPo = $pr->purchaseOrders()
             ->where('status', '!=', 'cancelled')
             ->latest('id')
             ->with(['vendor:id,code,name', 'lines'])
             ->first();
-        if ($existingPo) {
+        $existingContract = $pr->contracts()
+            ->whereNotIn('status', ['terminated', 'cancelled'])
+            ->latest('id')
+            ->with(['vendor:id,code,name'])
+            ->first();
+
+        if ($issueType === 'po' && $existingContract) {
+            throw ValidationException::withMessages([
+                'issue_type' => "PR ini sudah memiliki Contract aktif ({$existingContract->contract_number}). Satu PR hanya dapat diterbitkan sebagai PO atau Contract.",
+            ]);
+        }
+        if ($issueType === 'contract' && $existingPo) {
+            throw ValidationException::withMessages([
+                'issue_type' => "PR ini sudah memiliki PO aktif ({$existingPo->po_number}). Satu PR hanya dapat diterbitkan sebagai PO atau Contract.",
+            ]);
+        }
+
+        if ($issueType === 'po' && $existingPo) {
             return response()->json([
                 'success' => true,
                 'message' => 'PO untuk PR ini sudah tersedia.',
                 'data' => [
+                    'issue_type' => 'po',
                     'id' => $existingPo->id,
                     'po_number' => $existingPo->po_number,
                     'contract_number' => $existingPo->contract_number,
                     'vendor_name' => $existingPo->vendor?->name,
+                    'payment_method' => $existingPo->payment_method,
                     'status' => $existingPo->status,
                     'total_amount' => $existingPo->total_amount,
+                    'pr_estimated_total' => $existingPo->pr_estimated_total,
+                    'price_variance' => $existingPo->price_variance,
                     'lines' => $existingPo->lines,
                 ],
             ]);
         }
 
-        $po = DB::transaction(function () use ($rfq, $pr, $quotation, $data) {
+        if ($issueType === 'contract' && $existingContract) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Contract untuk PR ini sudah tersedia.',
+                'data' => [
+                    'issue_type' => 'contract',
+                    'id' => $existingContract->id,
+                    'contract_number' => $existingContract->contract_number,
+                    'title' => $existingContract->title,
+                    'vendor_name' => $existingContract->vendor?->name ?: $existingContract->vendor_name,
+                    'payment_method' => $existingContract->payment_method,
+                    'status' => $existingContract->status,
+                    'total_value' => $existingContract->total_value,
+                    'total_amount' => $existingContract->total_value,
+                    'pr_estimated_total' => $existingContract->pr_estimated_total,
+                    'price_variance' => $existingContract->price_variance,
+                ],
+            ]);
+        }
+
+        $quotationTotal = round((float) $quotation->total_amount, 2);
+        $prEstimatedTotal = round((float) $pr->total_amount, 2);
+        $priceVariance = round($quotationTotal - $prEstimatedTotal, 2);
+        $vendor = $quotation->vendor;
+
+        if ($issueType === 'contract') {
+            $contractNumber = trim((string) ($data['contract_number'] ?? '')) ?: $this->nextContractNumber();
+            if (Contract::withTrashed()->where('contract_number', $contractNumber)->exists()) {
+                throw ValidationException::withMessages(['contract_number' => 'Nomor kontrak sudah digunakan.']);
+            }
+            $startDate = $data['contract_date'] ?? $data['po_date'];
+            $endDate = $data['contract_end_date'] ?? ($pr->required_date?->toDateString() ?: $startDate);
+            if ($endDate < $startDate) {
+                $endDate = $startDate;
+            }
+
+            $contract = DB::transaction(function () use ($pr, $rfq, $cba, $quotation, $vendor, $data, $justification, $contractNumber, $startDate, $endDate, $quotationTotal, $prEstimatedTotal, $priceVariance) {
+                return Contract::create([
+                    'fiscal_year_id' => $pr->fiscal_year_id,
+                    'purchase_request_id' => $pr->id,
+                    'rfq_id' => $rfq?->id,
+                    'cba_id' => $cba?->id,
+                    'selected_quotation_id' => $quotation->id,
+                    'contract_number' => $contractNumber,
+                    'contract_type' => trim((string) ($data['contract_type'] ?? '')) ?: 'procurement',
+                    'title' => trim((string) ($data['contract_title'] ?? '')) ?: ($pr->justification ?: 'Contract for '.$pr->pr_number),
+                    'vendor_id' => $quotation->vendor_id,
+                    'vendor_name' => $vendor?->name,
+                    'vendor_contact' => $vendor?->contact_person ?: $vendor?->email ?: $vendor?->phone,
+                    'project_id' => $pr->project_id,
+                    'project_name' => $pr->project?->name,
+                    'donor_id' => $pr->project?->grantAgreement?->donor_id,
+                    'donor_name' => $pr->donor_name ?: $pr->project?->grantAgreement?->donor?->name,
+                    'start_date' => $startDate,
+                    'end_date' => $endDate,
+                    'total_value' => $quotationTotal,
+                    'pr_estimated_total' => $prEstimatedTotal,
+                    'price_variance' => $priceVariance,
+                    'currency' => strtoupper((string) ($quotation->currency_code ?: 'IDR')),
+                    'status' => 'draft',
+                    'payment_terms' => $data['terms'] ?? $quotation->terms,
+                    'payment_method' => 'ebt',
+                    'scope_of_work' => $pr->justification,
+                    'justification_of_decision' => $justification,
+                    'notes' => trim(($data['terms'] ?? '').($justification ? "\nJustification of decision: ".$justification : '')),
+                    'created_by' => request()->user()->id,
+                ])->load(['vendor:id,code,name', 'purchaseRequest:id,pr_number', 'rfq:id,rfq_number']);
+            });
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Contract berhasil dibuat dan ditautkan ke PR/RFQ.',
+                'data' => [
+                    'issue_type' => 'contract',
+                    'id' => $contract->id,
+                    'contract_number' => $contract->contract_number,
+                    'title' => $contract->title,
+                    'purchase_request_id' => $contract->purchase_request_id,
+                    'rfq_id' => $contract->rfq_id,
+                    'cba_id' => $contract->cba_id,
+                    'vendor_name' => $contract->vendor?->name ?: $contract->vendor_name,
+                    'payment_method' => $contract->payment_method,
+                    'status' => $contract->status,
+                    'total_value' => $contract->total_value,
+                    'total_amount' => $contract->total_value,
+                    'pr_estimated_total' => $contract->pr_estimated_total,
+                    'price_variance' => $contract->price_variance,
+                ],
+            ], Response::HTTP_CREATED);
+        }
+
+        $policyService = app(ProcurementPolicyService::class);
+        $prLines = $pr->lines->values();
+        $distributed = $policyService->distributeQuotationAmount(
+            $prLines->map(fn ($line) => [
+                'quantity' => $line->quantity,
+                'unit_price' => $line->unit_price,
+                'total_amount' => $line->total_amount,
+            ])->all(),
+            $quotationTotal,
+        );
+
+        $po = DB::transaction(function () use ($pr, $rfq, $cba, $quotation, $vendor, $data, $justification, $prLines, $distributed, $prEstimatedTotal, $priceVariance) {
             $po = PurchaseOrder::create([
+                'fiscal_year_id' => $pr->fiscal_year_id,
                 'purchase_request_id' => $pr->id,
-                'rfq_id' => $rfq->id,
+                'rfq_id' => $rfq?->id,
+                'cba_id' => $cba?->id,
+                'selected_quotation_id' => $quotation->id,
                 'vendor_id' => $quotation->vendor_id,
                 'po_number' => $this->nextPoNumber(),
                 'contract_number' => $data['contract_number'] ?? null,
                 'po_date' => $data['po_date'],
                 'contract_date' => $data['contract_date'] ?? null,
-                'payment_method' => $data['payment_method'],
-                'terms' => trim(($data['terms'] ?? '').(($data['justification_of_decision'] ?? null) ? "\nJustification of decision: ".$data['justification_of_decision'] : '')),
+                'required_delivery_date' => $pr->required_date,
+                'delivery_method' => $pr->delivery_method,
+                'delivery_address' => $pr->destination,
+                'supplier_company_name' => $vendor?->name,
+                'supplier_contact_name' => $vendor?->contact_person,
+                'supplier_email' => $vendor?->email,
+                'supplier_phone' => $vendor?->phone,
+                'supplier_address' => $vendor?->address,
+                'payment_method' => 'ebt',
+                'pr_estimated_total' => $prEstimatedTotal,
+                'price_variance' => $priceVariance,
+                'terms' => trim(($data['terms'] ?? $quotation->terms ?? '').($justification ? "\nJustification of decision: ".$justification : '')),
                 'status' => 'draft',
                 'created_by' => request()->user()->id,
             ]);
-            foreach ($pr->lines as $line) {
+
+            foreach ($prLines as $index => $line) {
+                $alloc = $distributed[$index] ?? [
+                    'quantity' => (float) $line->quantity,
+                    'unit_price' => (float) $line->unit_price,
+                    'total_amount' => (float) $line->total_amount,
+                ];
                 $po->lines()->create([
                     'purchase_request_line_id' => $line->id,
                     'budget_line_id' => $line->budget_line_id,
+                    'budget_code' => $line->budget_code ?: $line->budgetLine?->line_code,
+                    'budget_line' => $line->budgetLine?->description,
+                    'pr_line_item_no' => $line->line_order,
                     'item_description' => $line->item_description,
-                    'quantity' => $line->quantity,
-                    'unit_price' => $line->unit_price,
-                    'total_amount' => $line->total_amount,
+                    'unit' => $line->unit,
+                    'currency' => strtoupper((string) ($quotation->currency_code ?: $line->currency ?: ($line->budgetLine?->currency?->code ?: 'IDR'))),
+                    'quantity' => $alloc['quantity'],
+                    'unit_price' => $alloc['unit_price'],
+                    'total_amount' => $alloc['total_amount'],
                     'line_order' => $line->line_order,
                 ]);
             }
+
             return $po->load(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']);
         });
-        return response()->json(['success' => true, 'message' => 'PO/Contract berhasil dibuat dari RFQ.', 'data' => [
-            'id' => $po->id, 'po_number' => $po->po_number, 'contract_number' => $po->contract_number,
-            'vendor_name' => $po->vendor?->name, 'status' => $po->status, 'total_amount' => $po->total_amount, 'lines' => $po->lines,
-        ]], Response::HTTP_CREATED);
+
+        return response()->json([
+            'success' => true,
+            'message' => $cba ? 'PO berhasil dibuat dari CBA mengikuti harga quotation pemenang.' : 'PO berhasil dibuat dari RFQ mengikuti harga quotation pemenang.',
+            'data' => [
+                'issue_type' => 'po',
+                'id' => $po->id,
+                'po_number' => $po->po_number,
+                'contract_number' => $po->contract_number,
+                'vendor_name' => $po->vendor?->name,
+                'payment_method' => $po->payment_method,
+                'status' => $po->status,
+                'total_amount' => $po->total_amount,
+                'pr_estimated_total' => $po->pr_estimated_total,
+                'price_variance' => $po->price_variance,
+                'lines' => $po->lines,
+            ],
+        ], Response::HTTP_CREATED);
     }
 
     private function formatRfq(Rfq $rfq): array
     {
-        $procurementPolicy = $this->procurementThreshold((float) ($rfq->purchaseRequest?->total_amount ?? 0));
+        $procurementPolicy = $this->procurementThreshold((float) ($rfq->purchaseRequest?->total_amount ?? 0), $rfq->purchaseRequest);
+        $issuedPo = $rfq->purchaseRequest?->purchaseOrders()
+            ->where('status', '!=', 'cancelled')
+            ->latest('id')
+            ->first(['id', 'po_number', 'status', 'payment_method']);
+        $issuedContract = $rfq->purchaseRequest?->contracts()
+            ->whereNotIn('status', ['terminated', 'cancelled'])
+            ->latest('id')
+            ->first(['id', 'contract_number', 'title', 'status', 'total_value', 'payment_method']);
 
         return [
             'id' => $rfq->id,
@@ -829,6 +993,8 @@ class AdvancedProcurementController extends Controller
             'vendors' => $rfq->vendors->map(fn ($vendor) => ['id' => $vendor->id, 'code' => $vendor->code, 'name' => $vendor->name, 'address' => $vendor->address, 'status' => $vendor->pivot?->status])->values(),
             'quotations' => $rfq->quotations->map(fn ($q) => $this->formatQuotation($q))->values(),
             'cba' => $rfq->cba ? $this->formatCba($rfq->cba) : null,
+            'issued_po' => $issuedPo,
+            'issued_contract' => $issuedContract,
         ];
     }
 
@@ -954,6 +1120,18 @@ class AdvancedProcurementController extends Controller
         while (PurchaseOrder::withoutGlobalScopes()->where('po_number', $candidate)->exists()) {
             $seq++;
             $candidate = $prefix . str_pad((string) $seq, 4, '0', STR_PAD_LEFT);
+        }
+        return $candidate;
+    }
+
+    private function nextContractNumber(): string
+    {
+        $prefix = 'CTR-' . now()->format('Y') . '-';
+        $seq = Contract::withTrashed()->count() + 1;
+        $candidate = $prefix . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
+        while (Contract::withTrashed()->where('contract_number', $candidate)->exists()) {
+            $seq++;
+            $candidate = $prefix . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
         }
         return $candidate;
     }

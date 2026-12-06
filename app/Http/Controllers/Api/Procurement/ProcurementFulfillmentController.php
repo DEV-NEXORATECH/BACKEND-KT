@@ -3,20 +3,25 @@
 namespace App\Http\Controllers\Api\Procurement;
 
 use App\Http\Controllers\Controller;
+use App\Models\Procurement\Contract;
 use App\Models\Procurement\GoodsReceipt;
 use App\Models\Procurement\PurchaseOrder;
 use App\Models\Procurement\PurchaseRequest;
 use App\Models\Procurement\ProcurementWaiver;
+use App\Models\Procurement\SupplierContractNotification;
 use App\Models\Procurement\SupplierInvoice;
 use App\Models\Finance\Payment;
 use App\Models\Finance\BankTransaction;
 use App\Models\Accounting\Journal;
 use App\Models\Master\BankAccount;
+use App\Models\Master\BudgetLine;
 use App\Models\Master\ChartOfAccount;
+use App\Models\Master\Project;
 use App\Models\Procurement\PoAmendment;
 use App\Models\Procurement\VendorEvaluation;
 use App\Models\ApprovalWorkflowRun;
 use App\Models\Master\Vendor;
+use App\Services\Procurement\ProcurementPolicyService;
 use App\Services\Rbac\DataScopeService;
 use App\Services\Approval\ApprovalWorkflowService;
 use App\Services\Accounting\AccountingPeriodService;
@@ -118,12 +123,22 @@ class ProcurementFulfillmentController extends Controller
     public function goodsReceipts(Request $request): JsonResponse
     {
         $query = GoodsReceipt::with($this->grnRelations());
-        app(DataScopeService::class)->applyRelatedProjectScope($query, $request->user(), 'created_by', 'purchaseOrder.purchaseRequest');
+        if (! app(DataScopeService::class)->canAccessAll($request->user())) {
+            $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
+            $query->where(function ($inner) use ($request, $projectIds) {
+                $inner->where('created_by', $request->user()->id);
+                if ($projectIds !== []) {
+                    $inner->orWhereHas('purchaseOrder.purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
+                        ->orWhereHas('contract', fn ($q) => $q->whereIn('project_id', $projectIds));
+                }
+            });
+        }
         $query->when($request->filled('search'), function ($q) use ($request) {
             $search = '%'.trim((string) $request->input('search')).'%';
             $q->where(function ($scope) use ($search) {
-                $scope->where('grn_number', 'like', $search)->orWhere('description', 'like', $search)->orWhere('remarks', 'like', $search)
-                    ->orWhereHas('purchaseOrder', fn ($po) => $po->where('po_number', 'like', $search));
+                $scope->where('grn_number', 'like', $search)->orWhere('notes', 'like', $search)->orWhere('remarks', 'like', $search)
+                    ->orWhereHas('purchaseOrder', fn ($po) => $po->where('po_number', 'like', $search))
+                    ->orWhereHas('contract', fn ($c) => $c->where('contract_number', 'like', $search));
             });
         })->when($request->input('status') === 'completed', fn ($q) => $q->whereIn('status', ['received', 'completed', 'approved']))
             ->when($request->input('status') === 'pending', fn ($q) => $q->whereNotIn('status', ['received', 'completed', 'approved']));
@@ -136,13 +151,17 @@ class ProcurementFulfillmentController extends Controller
 
     public function showGoodsReceipt(Request $request, GoodsReceipt $goodsReceipt): JsonResponse
     {
-        $this->ensureRelatedScope($request, GoodsReceipt::class, $goodsReceipt->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        if ($goodsReceipt->purchase_order_id) {
+            $this->ensureRelatedScope($request, GoodsReceipt::class, $goodsReceipt->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        }
         return response()->json(['success' => true, 'data' => $this->formatGrn($goodsReceipt->load($this->grnRelations()))]);
     }
 
     public function updateGoodsReceipt(Request $request, GoodsReceipt $goodsReceipt): JsonResponse
     {
-        $this->ensureRelatedScope($request, GoodsReceipt::class, $goodsReceipt->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        if ($goodsReceipt->purchase_order_id) {
+            $this->ensureRelatedScope($request, GoodsReceipt::class, $goodsReceipt->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        }
         if ($goodsReceipt->status === 'cancelled') throw ValidationException::withMessages(['status' => 'GRN sudah dibatalkan.']);
         $data = $request->validate([
             'grn_number' => ['sometimes', 'string', 'max:80', 'unique:goods_receipts,grn_number,'.$goodsReceipt->id],
@@ -168,7 +187,9 @@ class ProcurementFulfillmentController extends Controller
 
     public function cancelGoodsReceipt(Request $request, GoodsReceipt $goodsReceipt): JsonResponse
     {
-        $this->ensureRelatedScope($request, GoodsReceipt::class, $goodsReceipt->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        if ($goodsReceipt->purchase_order_id) {
+            $this->ensureRelatedScope($request, GoodsReceipt::class, $goodsReceipt->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        }
         if ($goodsReceipt->status === 'cancelled') throw ValidationException::withMessages(['status' => 'GRN sudah dibatalkan.']);
         if (SupplierInvoice::query()->where('goods_receipt_id', $goodsReceipt->id)->whereNotIn('status', ['cancelled'])->exists()) throw ValidationException::withMessages(['status' => 'GRN yang sudah direferensikan invoice tidak dapat dibatalkan.']);
         $goodsReceipt->update(['status' => 'cancelled']);
@@ -178,11 +199,16 @@ class ProcurementFulfillmentController extends Controller
     public function supplierInvoices(Request $request): JsonResponse
     {
         $query = SupplierInvoice::with([
-            'purchaseOrder:id,purchase_request_id,po_number',
+            'purchaseOrder:id,purchase_request_id,po_number,payment_method',
             'purchaseOrder.purchaseRequest:id,pr_number,project_id,donor_name',
             'purchaseOrder.purchaseRequest.project:id,code,name,grant_agreement_id',
             'purchaseOrder.purchaseRequest.project.grantAgreement:id,grant_no,agreement_name,donor_id',
             'purchaseOrder.purchaseRequest.project.grantAgreement.donor:id,code,name',
+            'contract:id,contract_number,title,project_id,donor_id,donor_name,project_name,vendor_id,vendor_name,payment_method',
+            'contract.project:id,code,name',
+            'contract.donor:id,code,name',
+            'goodsReceipt:id,grn_number',
+            'supplierContractNotification:id,scn_number,status',
             'purchaseRequest:id,pr_number,project_id,donor_name',
             'purchaseRequest.project:id,code,name,grant_agreement_id',
             'purchaseRequest.project.grantAgreement:id,grant_no,agreement_name,donor_id',
@@ -194,12 +220,24 @@ class ProcurementFulfillmentController extends Controller
             'purchaseRequest.lines.budgetLine.grantAgreement.donor:id,code,name',
             'vendor:id,code,name',
         ]);
-        app(DataScopeService::class)->applyRelatedProjectScope($query, $request->user(), 'created_by', 'purchaseOrder.purchaseRequest');
+        if (! app(DataScopeService::class)->canAccessAll($request->user())) {
+            $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
+            $query->where(function ($inner) use ($request, $projectIds) {
+                $inner->where('created_by', $request->user()->id);
+                if ($projectIds !== []) {
+                    $inner->orWhereHas('purchaseOrder.purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
+                        ->orWhereHas('purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
+                        ->orWhereHas('contract', fn ($q) => $q->whereIn('project_id', $projectIds));
+                }
+            });
+        }
         $query->when($request->filled('search'), function ($q) use ($request) {
             $search = '%'.trim((string) $request->input('search')).'%';
             $q->where(function ($scope) use ($search) {
-                $scope->where('invoice_number', 'like', $search)->orWhere('notes', 'like', $search)->orWhere('vendor_name', 'like', $search)
-                    ->orWhereHas('purchaseOrder', fn ($po) => $po->where('po_number', 'like', $search));
+                $scope->where('invoice_number', 'like', $search)->orWhere('notes', 'like', $search)
+                    ->orWhereHas('vendor', fn ($vendor) => $vendor->where('name', 'like', $search))
+                    ->orWhereHas('purchaseOrder', fn ($po) => $po->where('po_number', 'like', $search))
+                    ->orWhereHas('contract', fn ($c) => $c->where('contract_number', 'like', $search));
             });
         })->when($request->input('status') === 'completed', fn ($q) => $q->whereIn('status', ['paid', 'completed', 'approved', 'matched']))
             ->when($request->input('status') === 'pending', fn ($q) => $q->whereNotIn('status', ['paid', 'completed', 'approved', 'matched']));
@@ -215,7 +253,9 @@ class ProcurementFulfillmentController extends Controller
                 ?: $grant?->donor?->name
                 ?: $grant?->agreement_name
                 ?: $purchaseRequest?->donor_name
-                ?: $purchaseRequest?->project?->name;
+                ?: $purchaseRequest?->project?->name
+                ?: $invoice->contract?->donor_name
+                ?: $invoice->contract?->project_name;
 
             return [
                 'id' => $invoice->id,
@@ -223,11 +263,19 @@ class ProcurementFulfillmentController extends Controller
                 'invoice_date' => $invoice->invoice_date?->toDateString(),
                 'purchase_request_id' => $invoice->purchase_request_id,
                 'purchase_order_id' => $invoice->purchase_order_id,
+                'contract_id' => $invoice->contract_id,
                 'goods_receipt_id' => $invoice->goods_receipt_id,
+                'supplier_contract_notification_id' => $invoice->supplier_contract_notification_id,
                 'purchase_order' => $invoice->purchaseOrder?->po_number,
-                'vendor' => $invoice->vendor?->name,
+                'contract_number' => $invoice->contract?->contract_number,
+                'grn_number' => $invoice->goodsReceipt?->grn_number,
+                'scn_number' => $invoice->supplierContractNotification?->scn_number,
+                'vendor' => $invoice->vendor?->name ?: $invoice->contract?->vendor_name,
                 'fund_grant' => $fundGrant,
                 'currency_code' => strtoupper((string) ($invoice->currency_code ?: $line?->currency ?: $line?->budgetLine?->currency?->code ?: 'IDR')),
+                'payment_method' => $invoice->payment_method ?: $invoice->purchaseOrder?->payment_method ?: $invoice->contract?->payment_method,
+                'source_type' => $invoice->source_type,
+                'notes' => $invoice->notes,
                 'match_status' => $invoice->match_status,
                 'status' => $invoice->status,
                 'total_amount' => $invoice->total_amount,
@@ -238,8 +286,10 @@ class ProcurementFulfillmentController extends Controller
 
     public function showSupplierInvoice(Request $request, SupplierInvoice $supplierInvoice): JsonResponse
     {
-        $this->ensureRelatedScope($request, SupplierInvoice::class, $supplierInvoice->id, 'created_by', 'purchaseOrder.purchaseRequest');
-        return response()->json(['success' => true, 'data' => $this->formatInvoice($supplierInvoice->load(['purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'vendor:id,code,name', 'lines']))]);
+        if ($supplierInvoice->purchase_order_id) {
+            $this->ensureRelatedScope($request, SupplierInvoice::class, $supplierInvoice->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        }
+        return response()->json(['success' => true, 'data' => $this->formatInvoice($supplierInvoice->load(['purchaseOrder:id,po_number', 'contract:id,contract_number,title', 'goodsReceipt:id,grn_number', 'supplierContractNotification:id,scn_number,status', 'vendor:id,code,name', 'tax:id,code,name,tax_type,rate_percent', 'lines']))]);
     }
 
     public function updateSupplierInvoice(Request $request, SupplierInvoice $supplierInvoice): JsonResponse
@@ -326,7 +376,7 @@ class ProcurementFulfillmentController extends Controller
             'required_delivery_date' => ['nullable', 'date'],
             'delivery_method' => ['nullable', 'string', 'max:30'],
             'payment_terms' => ['nullable', 'string', 'max:120'],
-            'payment_method' => ['sometimes', 'nullable', 'in:cash,ebt'],
+            'payment_method' => ['sometimes', 'nullable', 'in:ebt'],
             'delivery_address' => ['nullable', 'string'],
             'delivery_contact_name' => ['nullable', 'string', 'max:120'],
             'delivery_contact_email' => ['nullable', 'email', 'max:160'],
@@ -398,6 +448,9 @@ class ProcurementFulfillmentController extends Controller
             $purchaseRequest->update(['procurement_route' => 'direct_po']);
         }
 
+        if ($purchaseRequest->contracts()->whereNotIn('status', ['terminated', 'cancelled'])->exists()) {
+            throw ValidationException::withMessages(['procurement_route' => 'PR ini sudah memiliki Contract aktif.']);
+        }
         $existingPo = $purchaseRequest->purchaseOrders()
             ->where('status', '!=', 'cancelled')
             ->latest('id')
@@ -413,7 +466,7 @@ class ProcurementFulfillmentController extends Controller
             'required_delivery_date' => ['nullable', 'date', 'after_or_equal:po_date'],
             'delivery_method' => ['nullable', 'string', 'max:30'],
             'payment_terms' => ['nullable', 'string', 'max:120'],
-            'payment_method' => ['required', 'in:cash,ebt'],
+            'payment_method' => ['required', 'in:ebt'],
             'delivery_address' => ['nullable', 'string'],
             'delivery_contact_name' => ['nullable', 'string', 'max:120'],
             'delivery_contact_email' => ['nullable', 'email', 'max:160'],
@@ -621,6 +674,93 @@ class ProcurementFulfillmentController extends Controller
         return response()->json(['success' => true, 'message' => 'GRN berhasil dibuat.', 'data' => $this->formatGrn($grn)], Response::HTTP_CREATED);
     }
 
+    public function createGrnForContract(Contract $contract, Request $request): JsonResponse
+    {
+        if (! in_array($contract->status, ['active', 'ongoing'], true)) {
+            throw ValidationException::withMessages(['status' => 'GRN hanya dapat dibuat dari Contract berstatus active atau ongoing.']);
+        }
+        $contract->loadMissing('purchaseRequest.lines');
+        if ($contract->purchaseRequest?->lines->contains(fn ($line) => in_array(strtolower((string) ($line->item_type ?: $line->procurementItem?->item_type ?: 'goods')), ['service', 'hotel'], true))) {
+            throw ValidationException::withMessages(['contract_id' => 'Contract untuk service/hotel harus dilanjutkan dengan SCN, bukan GRN.']);
+        }
+
+        $data = $request->validate([
+            'grn_number' => ['nullable', 'string', 'max:80', 'unique:goods_receipts,grn_number'],
+            'receipt_date' => ['required', 'date'],
+            'supplier_waybill_number' => ['nullable', 'string', 'max:100'],
+            'receiving_location' => ['nullable', 'string', 'max:200'],
+            'donor_name' => ['nullable', 'string', 'max:200'],
+            'acceptable_for_payment' => ['nullable', 'boolean'],
+            'remarks' => ['nullable', 'string'],
+            'receipt_by_name' => ['nullable', 'string', 'max:120'],
+            'receipt_by_position' => ['nullable', 'string', 'max:120'],
+            'requester_name' => ['nullable', 'string', 'max:120'],
+            'requester_position' => ['nullable', 'string', 'max:120'],
+            'notes' => ['nullable', 'string'],
+            'attachment' => ['nullable', 'file', 'mimes:pdf,png,jpg,jpeg', 'max:20480'],
+            'lines' => ['required', 'array', 'min:1'],
+            'lines.*.purchase_request_line_id' => ['nullable', 'integer', 'exists:purchase_request_lines,id'],
+            'lines.*.item_description' => ['required', 'string', 'max:255'],
+            'lines.*.unit' => ['nullable', 'string', 'max:50'],
+            'lines.*.received_quantity' => ['required', 'numeric', 'min:0.01'],
+            'lines.*.unit_price' => ['required', 'numeric', 'min:0'],
+            'lines.*.quality_check' => ['nullable', 'string', 'max:50'],
+            'lines.*.comment' => ['nullable', 'string'],
+        ]);
+        $attachment = $request->file('attachment');
+
+        $grn = DB::transaction(function () use ($contract, $data, $attachment) {
+            $grn = GoodsReceipt::create([
+                'fiscal_year_id' => $contract->fiscal_year_id,
+                'purchase_order_id' => null,
+                'contract_id' => $contract->id,
+                'grn_number' => $data['grn_number'] ?? ('GRN-'.now()->format('YmdHis').'-'.random_int(100, 999)),
+                'receipt_date' => $data['receipt_date'],
+                'supplier_waybill_number' => $data['supplier_waybill_number'] ?? null,
+                'receiving_location' => $data['receiving_location'] ?? null,
+                'donor_name' => $data['donor_name'] ?? $contract->donor_name,
+                'acceptable_for_payment' => $data['acceptable_for_payment'] ?? true,
+                'remarks' => $data['remarks'] ?? null,
+                'receipt_by_name' => $data['receipt_by_name'] ?? null,
+                'receipt_by_position' => $data['receipt_by_position'] ?? null,
+                'requester_name' => $data['requester_name'] ?? null,
+                'requester_position' => $data['requester_position'] ?? null,
+                'notes' => $data['notes'] ?? null,
+                'status' => 'received',
+                'received_by' => request()->user()->id,
+                'received_at' => now(),
+                'created_by' => request()->user()->id,
+            ]);
+
+            if ($attachment) {
+                $extension = strtolower($attachment->getClientOriginalExtension());
+                $filename = Str::uuid().'_'.Str::slug(pathinfo($attachment->getClientOriginalName(), PATHINFO_FILENAME)).'.'.$extension;
+                $path = $attachment->storeAs("goods-receipt-attachments/{$grn->id}", $filename, 'local');
+                $grn->update(['attachments' => [$path]]);
+            }
+
+            foreach ($data['lines'] as $line) {
+                $qty = round((float) $line['received_quantity'], 2);
+                $price = round((float) $line['unit_price'], 2);
+                $grn->lines()->create([
+                    'purchase_order_line_id' => null,
+                    'purchase_request_line_id' => $line['purchase_request_line_id'] ?? null,
+                    'item_description' => $line['item_description'],
+                    'unit' => $line['unit'] ?? null,
+                    'received_quantity' => $qty,
+                    'unit_price' => $price,
+                    'total_amount' => round($qty * $price, 2),
+                    'quality_check' => $line['quality_check'] ?? null,
+                    'comment' => $line['comment'] ?? null,
+                ]);
+            }
+
+            return $grn->load($this->grnRelations());
+        });
+
+        return response()->json(['success' => true, 'message' => 'GRN untuk Contract berhasil dibuat.', 'data' => $this->formatGrn($grn)], Response::HTTP_CREATED);
+    }
+
     public function createInvoice(PurchaseOrder $purchaseOrder, Request $request): JsonResponse
     {
         $this->ensureRelatedScope($request, PurchaseOrder::class, $purchaseOrder->id, 'created_by', 'purchaseRequest');
@@ -630,6 +770,7 @@ class ProcurementFulfillmentController extends Controller
 
         $data = $request->validate([
             'goods_receipt_id' => ['nullable', 'integer', 'exists:goods_receipts,id'],
+            'supplier_contract_notification_id' => ['nullable', 'integer', 'exists:supplier_contract_notifications,id'],
             'invoice_number' => ['nullable', 'string', 'max:80'],
             'invoice_date' => ['required', 'date'],
             'due_date' => ['nullable', 'date'],
@@ -645,6 +786,9 @@ class ProcurementFulfillmentController extends Controller
         if (! empty($data['goods_receipt_id']) && ! $purchaseOrder->goodsReceipts()->whereKey($data['goods_receipt_id'])->exists()) {
             throw ValidationException::withMessages(['goods_receipt_id' => 'Goods receipt harus berasal dari PO yang sama.']);
         }
+        if (! empty($data['supplier_contract_notification_id']) && ! $purchaseOrder->scns()->whereKey($data['supplier_contract_notification_id'])->where('status', '!=', 'cancelled')->exists()) {
+            throw ValidationException::withMessages(['supplier_contract_notification_id' => 'SCN harus berasal dari PO yang sama.']);
+        }
 
         $invoice = DB::transaction(function () use ($purchaseOrder, $data) {
             $lines = $data['lines'];
@@ -652,7 +796,9 @@ class ProcurementFulfillmentController extends Controller
             $invoice = SupplierInvoice::create([
                 ...$data,
                 'purchase_order_id' => $purchaseOrder->id,
+                'contract_id' => null,
                 'vendor_id' => $purchaseOrder->vendor_id,
+                'payment_method' => $purchaseOrder->payment_method ?: 'ebt',
                 'status' => 'draft',
                 'created_by' => request()->user()->id,
                 'match_status' => 'unchecked',
@@ -667,10 +813,371 @@ class ProcurementFulfillmentController extends Controller
             }
             $invoice->update(['total_amount' => $total]);
 
-            return $invoice->load(['purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'vendor:id,code,name,npwp', 'tax:id,code,name,tax_type,rate_percent', 'lines']);
+            return $invoice->load(['purchaseOrder:id,po_number', 'contract:id,contract_number,title', 'goodsReceipt:id,grn_number', 'supplierContractNotification:id,scn_number,status', 'vendor:id,code,name,npwp', 'tax:id,code,name,tax_type,rate_percent', 'lines']);
         });
 
         return response()->json(['success' => true, 'message' => 'Supplier invoice berhasil dibuat.', 'data' => $this->formatInvoice($invoice)], Response::HTTP_CREATED);
+    }
+
+    public function createInvoiceForContract(Contract $contract, Request $request): JsonResponse
+    {
+        if (! in_array($contract->status, ['active', 'ongoing', 'completed'], true)) {
+            throw ValidationException::withMessages(['status' => 'Supplier invoice hanya dapat dibuat dari Contract active, ongoing, atau completed.']);
+        }
+
+        $data = $request->validate([
+            'goods_receipt_id' => ['nullable', 'integer', 'exists:goods_receipts,id'],
+            'supplier_contract_notification_id' => ['nullable', 'integer', 'exists:supplier_contract_notifications,id'],
+            'invoice_number' => ['nullable', 'string', 'max:80'],
+            'invoice_date' => ['required', 'date'],
+            'due_date' => ['nullable', 'date'],
+            'tax_id' => ['nullable', 'integer', 'exists:taxes,id'],
+            'notes' => ['nullable', 'string'],
+            'lines' => ['required', 'array', 'min:1'],
+            'lines.*.item_description' => ['required', 'string', 'max:255'],
+            'lines.*.quantity' => ['required', 'numeric', 'min:0.01'],
+            'lines.*.unit_price' => ['required', 'numeric', 'min:0.01'],
+        ]);
+
+        if (! empty($data['goods_receipt_id']) && ! $contract->goodsReceipts()->whereKey($data['goods_receipt_id'])->where('status', '!=', 'cancelled')->exists()) {
+            throw ValidationException::withMessages(['goods_receipt_id' => 'Goods receipt harus berasal dari Contract yang sama.']);
+        }
+        if (! empty($data['supplier_contract_notification_id']) && ! $contract->scns()->whereKey($data['supplier_contract_notification_id'])->where('status', '!=', 'cancelled')->exists()) {
+            throw ValidationException::withMessages(['supplier_contract_notification_id' => 'SCN harus berasal dari Contract yang sama.']);
+        }
+
+        // Cegah invoice ganda untuk Contract yang sama: jika sudah ada AP draft dari
+        // contract_completed, tautkan & perbarui draft tersebut alih-alih membuat invoice kedua.
+        $existingInvoice = SupplierInvoice::query()
+            ->where('status', '!=', 'cancelled')
+            ->where(function ($query) use ($contract) {
+                $query->where('contract_id', $contract->id)
+                    ->orWhere(function ($legacy) use ($contract) {
+                        $legacy->where('reference_number', $contract->contract_number)
+                            ->where('source_type', 'contract_completed');
+                    });
+            })
+            ->latest('id')
+            ->first();
+
+        if ($existingInvoice && ! ($existingInvoice->source_type === 'contract_completed' && $existingInvoice->status === 'draft')) {
+            throw ValidationException::withMessages([
+                'contract_id' => "Invoice {$existingInvoice->invoice_number} untuk Contract ini sudah tersedia.",
+            ]);
+        }
+
+        $invoice = DB::transaction(function () use ($contract, $data, $existingInvoice) {
+            $lines = $data['lines'];
+            unset($data['lines']);
+            $total = 0;
+            foreach ($lines as $idx => $line) {
+                $lines[$idx]['total_amount'] = round((float) $line['quantity'] * (float) $line['unit_price'], 2);
+                $total += $lines[$idx]['total_amount'];
+            }
+
+            if ($existingInvoice) {
+                $updateData = [
+                    'contract_id' => $contract->id,
+                    'purchase_order_id' => null,
+                    'purchase_request_id' => $contract->purchase_request_id,
+                    'goods_receipt_id' => $data['goods_receipt_id'] ?? $existingInvoice->goods_receipt_id,
+                    'supplier_contract_notification_id' => $data['supplier_contract_notification_id'] ?? $existingInvoice->supplier_contract_notification_id,
+                    'vendor_id' => $contract->vendor_id,
+                    'invoice_date' => $data['invoice_date'],
+                    'due_date' => $data['due_date'] ?? $existingInvoice->due_date,
+                    'tax_id' => $data['tax_id'] ?? $existingInvoice->tax_id,
+                    'payment_method' => $contract->payment_method ?: 'ebt',
+                    'notes' => $data['notes'] ?? $existingInvoice->notes,
+                    'total_amount' => round($total, 2),
+                    'original_amount' => round($total, 2),
+                    'converted_amount' => round($total, 2),
+                    'updated_by' => request()->user()->id,
+                ];
+                if (! empty($data['invoice_number']) && $data['invoice_number'] !== $existingInvoice->invoice_number) {
+                    if (SupplierInvoice::withTrashed()->where('invoice_number', $data['invoice_number'])->where('id', '!=', $existingInvoice->id)->exists()) {
+                        throw ValidationException::withMessages(['invoice_number' => 'Nomor invoice sudah digunakan.']);
+                    }
+                    $updateData['invoice_number'] = $data['invoice_number'];
+                }
+                $existingInvoice->update($updateData);
+                $existingInvoice->lines()->delete();
+                foreach ($lines as $line) {
+                    $existingInvoice->lines()->create([
+                        'purchase_order_line_id' => null,
+                        'item_description' => $line['item_description'],
+                        'quantity' => $line['quantity'],
+                        'unit_price' => $line['unit_price'],
+                        'total_amount' => $line['total_amount'],
+                    ]);
+                }
+                $invoice = $existingInvoice;
+            } else {
+                $invoiceNumber = trim((string) ($data['invoice_number'] ?? '')) ?: ('INV-'.$contract->contract_number);
+                if (SupplierInvoice::withTrashed()->where('invoice_number', $invoiceNumber)->exists()) {
+                    throw ValidationException::withMessages(['invoice_number' => 'Nomor invoice sudah digunakan.']);
+                }
+                $invoice = SupplierInvoice::create([
+                    'fiscal_year_id' => $contract->fiscal_year_id,
+                    'purchase_request_id' => $contract->purchase_request_id,
+                    'purchase_order_id' => null,
+                    'contract_id' => $contract->id,
+                    'goods_receipt_id' => $data['goods_receipt_id'] ?? null,
+                    'supplier_contract_notification_id' => $data['supplier_contract_notification_id'] ?? null,
+                    'vendor_id' => $contract->vendor_id,
+                    'tax_id' => $data['tax_id'] ?? null,
+                    'invoice_number' => $invoiceNumber,
+                    'reference_number' => $contract->contract_number,
+                    'invoice_date' => $data['invoice_date'],
+                    'due_date' => $data['due_date'] ?? null,
+                    'currency_code' => $contract->currency ?: 'IDR',
+                    'payment_method' => $contract->payment_method ?: 'ebt',
+                    'notes' => $data['notes'] ?? null,
+                    'status' => 'draft',
+                    'match_status' => 'unchecked',
+                    'total_amount' => round($total, 2),
+                    'original_amount' => round($total, 2),
+                    'converted_amount' => round($total, 2),
+                    'paid_amount' => 0,
+                    'source_type' => 'contract_invoice',
+                    'created_by' => request()->user()->id,
+                ]);
+                foreach ($lines as $line) {
+                    $invoice->lines()->create([
+                        'purchase_order_line_id' => null,
+                        'item_description' => $line['item_description'],
+                        'quantity' => $line['quantity'],
+                        'unit_price' => $line['unit_price'],
+                        'total_amount' => $line['total_amount'],
+                    ]);
+                }
+            }
+
+            return $invoice->load(['purchaseOrder:id,po_number', 'contract:id,contract_number,title', 'goodsReceipt:id,grn_number', 'supplierContractNotification:id,scn_number,status', 'vendor:id,code,name,npwp', 'tax:id,code,name,tax_type,rate_percent', 'lines']);
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => $existingInvoice ? 'Invoice Contract ditautkan ke AP draft yang sudah ada.' : 'Supplier invoice untuk Contract berhasil dibuat.',
+            'data' => $this->formatInvoice($invoice),
+        ], $existingInvoice ? Response::HTTP_OK : Response::HTTP_CREATED);
+    }
+
+    public function createStandaloneDirectInvoice(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'invoice_number' => ['nullable', 'string', 'max:80', 'unique:supplier_invoices,invoice_number'],
+            'invoice_date' => ['required', 'date'],
+            'due_date' => ['nullable', 'date'],
+            'vendor_id' => ['nullable', 'integer', 'exists:vendors,id'],
+            'project_id' => ['nullable', 'integer', 'exists:projects,id'],
+            'budget_line_id' => ['nullable', 'integer', 'exists:budget_lines,id'],
+            'coa_id' => ['required', 'integer', 'exists:chart_of_accounts,id'],
+            'bank_account_id' => ['required', 'integer', 'exists:bank_accounts,id'],
+            'payment_method' => ['required', 'in:cash,ebt'],
+            'payment_method_id' => ['nullable', 'integer', 'exists:payment_methods,id'],
+            'description' => ['nullable', 'string', 'max:255'],
+            'total_amount' => ['nullable', 'numeric', 'min:0.01'],
+            'notes' => ['nullable', 'string'],
+            'attachment' => ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:10240'],
+            'lines' => ['nullable', 'array', 'min:1'],
+            'lines.*.item_description' => ['required_with:lines', 'string', 'max:255'],
+            'lines.*.quantity' => ['required_with:lines', 'numeric', 'min:0.01'],
+            'lines.*.unit_price' => ['required_with:lines', 'numeric', 'min:0.01'],
+            'lines.*.budget_line_id' => ['nullable', 'integer', 'exists:budget_lines,id'],
+        ]);
+
+        $normalizedLines = [];
+        if (! empty($data['lines'])) {
+            foreach ($data['lines'] as $line) {
+                $qty = round((float) $line['quantity'], 2);
+                $price = round((float) $line['unit_price'], 2);
+                $normalizedLines[] = [
+                    'item_description' => trim((string) $line['item_description']),
+                    'quantity' => $qty,
+                    'unit_price' => $price,
+                    'total_amount' => round($qty * $price, 2),
+                    'budget_line_id' => $line['budget_line_id'] ?? ($data['budget_line_id'] ?? null),
+                ];
+            }
+            $totalAmount = round((float) collect($normalizedLines)->sum('total_amount'), 2);
+        } elseif (! empty($data['total_amount'])) {
+            $totalAmount = round((float) $data['total_amount'], 2);
+            $normalizedLines[] = [
+                'item_description' => trim((string) ($data['description'] ?? $data['notes'] ?? 'Direct purchase')),
+                'quantity' => 1,
+                'unit_price' => $totalAmount,
+                'total_amount' => $totalAmount,
+                'budget_line_id' => $data['budget_line_id'] ?? null,
+            ];
+        } else {
+            throw ValidationException::withMessages(['total_amount' => 'Isi rincian item atau nominal transaksi Direct Receipt/Invoice.']);
+        }
+
+        if ($totalAmount <= 0 || $totalAmount > ProcurementPolicyService::TIER_1_MAX) {
+            throw ValidationException::withMessages([
+                'total_amount' => 'Direct Receipt/Invoice tanpa PR hanya berlaku untuk nominal 0 – Rp 2.000.000. Nominal di atas Rp 2.000.000 wajib menggunakan Purchase Request (Tier 2 ke atas).',
+            ]);
+        }
+
+        app(AccountingPeriodService::class)->ensureOpen($data['invoice_date'], 'invoice_date');
+
+        $project = ! empty($data['project_id'])
+            ? Project::withoutGlobalScope('fiscal_year_context')->with('grantAgreement')->findOrFail($data['project_id'])
+            : null;
+        $fiscalYearId = $request->integer('fiscal_year_id') ?: ($project?->fiscal_year_id ?: null);
+        $bank = BankAccount::withoutGlobalScope('fiscal_year_context')->findOrFail($data['bank_account_id']);
+        $bankGlAccountId = $bank->resolveGlAccountId($project?->id, $data['invoice_date'], $fiscalYearId);
+        if (! $bankGlAccountId) {
+            throw ValidationException::withMessages(['bank_account_id' => 'Bank account belum memiliki GL account.']);
+        }
+        $expenseCoa = ChartOfAccount::findOrFail($data['coa_id']);
+        if ($expenseCoa->is_header) {
+            throw ValidationException::withMessages(['coa_id' => 'COA Expense harus berupa akun detail (bukan header).']);
+        }
+
+        $attachment = $request->file('attachment');
+
+        $invoice = DB::transaction(function () use ($request, $data, $normalizedLines, $totalAmount, $project, $fiscalYearId, $bank, $bankGlAccountId, $expenseCoa, $attachment) {
+            $invoiceNumber = trim((string) ($data['invoice_number'] ?? ''))
+                ?: ('DIR-'.now()->format('YmdHis').'-'.random_int(100, 999));
+
+            $attachments = [];
+            if ($attachment) {
+                $stored = $attachment->store('procurement/direct-receipts', 'public');
+                $attachments[] = [
+                    'name' => $attachment->getClientOriginalName(),
+                    'path' => $stored,
+                ];
+            }
+
+            $invoice = SupplierInvoice::create([
+                'fiscal_year_id' => $fiscalYearId,
+                'purchase_request_id' => null,
+                'purchase_order_id' => null,
+                'contract_id' => null,
+                'vendor_id' => $data['vendor_id'] ?? null,
+                'coa_id' => $expenseCoa->id,
+                'invoice_number' => $invoiceNumber,
+                'invoice_date' => $data['invoice_date'],
+                'due_date' => $data['due_date'] ?? null,
+                'currency_code' => 'IDR',
+                'payment_method' => $data['payment_method'],
+                'notes' => trim(($data['notes'] ?? '')."\nPayment method: ".strtoupper($data['payment_method'])),
+                'attachments' => $attachments !== [] ? $attachments : null,
+                'status' => 'paid',
+                'match_status' => 'unchecked',
+                'total_amount' => $totalAmount,
+                'original_amount' => $totalAmount,
+                'converted_amount' => $totalAmount,
+                'paid_amount' => $totalAmount,
+                'source_type' => 'direct_receipt_invoice',
+                'created_by' => $request->user()->id,
+            ]);
+
+            foreach ($normalizedLines as $line) {
+                $invoice->lines()->create([
+                    'purchase_order_line_id' => null,
+                    'item_description' => $line['item_description'],
+                    'quantity' => $line['quantity'],
+                    'unit_price' => $line['unit_price'],
+                    'total_amount' => $line['total_amount'],
+                ]);
+            }
+
+            $journal = Journal::create([
+                'fiscal_year_id' => $fiscalYearId,
+                'journal_number' => 'PAY-DIR-'.now()->format('YmdHis').'-'.random_int(100, 999),
+                'journal_date' => $data['invoice_date'],
+                'journal_type' => 'manual',
+                'reference' => $invoice->invoice_number,
+                'description' => 'Direct receipt/invoice '.$invoice->invoice_number,
+                'status' => 'posted',
+                'posted_by' => $request->user()->id,
+                'posted_at' => now(),
+                'source_type' => 'direct_receipt_invoice',
+                'source_id' => $invoice->id,
+                'original_amount' => $totalAmount,
+                'converted_amount' => $totalAmount,
+                'exchange_rate' => 1,
+                'rate_date' => $data['invoice_date'],
+                'rate_source' => 'direct_receipt_snapshot',
+            ]);
+
+            foreach ($normalizedLines as $index => $line) {
+                $lineBudget = ! empty($line['budget_line_id'])
+                    ? BudgetLine::withoutGlobalScope('fiscal_year_context')->with('glAccount')->find($line['budget_line_id'])
+                    : null;
+                $lineCoaId = $lineBudget?->glAccount?->id ?: $expenseCoa->id;
+                $journal->lines()->create([
+                    'account_id' => $lineCoaId,
+                    'project_id' => $project?->id,
+                    'donor_id' => $project?->grantAgreement?->donor_id,
+                    'program_id' => $project?->program_id,
+                    'budget_line_id' => $lineBudget?->id,
+                    'line_description' => $line['item_description'],
+                    'debit' => $line['total_amount'],
+                    'credit' => 0,
+                    'line_order' => $index + 1,
+                ]);
+            }
+
+            $journal->lines()->create([
+                'account_id' => $bankGlAccountId,
+                'project_id' => $project?->id,
+                'donor_id' => $project?->grantAgreement?->donor_id,
+                'program_id' => $project?->program_id,
+                'line_description' => 'Direct payment '.$invoice->invoice_number,
+                'debit' => 0,
+                'credit' => $totalAmount,
+                'line_order' => 999,
+            ]);
+
+            $payment = Payment::create([
+                'fiscal_year_id' => $fiscalYearId,
+                'supplier_invoice_id' => $invoice->id,
+                'vendor_id' => $data['vendor_id'] ?? null,
+                'bank_account_id' => $bank->id,
+                'payment_method_id' => $data['payment_method_id'] ?? null,
+                'payment_number' => 'DIR-PAY-'.now()->format('YmdHis').'-'.random_int(100, 999),
+                'payment_date' => $data['invoice_date'],
+                'amount' => $totalAmount,
+                'original_amount' => $totalAmount,
+                'converted_amount' => $totalAmount,
+                'reference' => $invoice->invoice_number,
+                'status' => 'paid',
+                'journal_id' => $journal->id,
+                'created_by' => $request->user()->id,
+            ]);
+
+            BankTransaction::create([
+                'fiscal_year_id' => $fiscalYearId,
+                'bank_account_id' => $bank->id,
+                'project_id' => $project?->id,
+                'payment_id' => $payment->id,
+                'journal_id' => $journal->id,
+                'transaction_date' => $data['invoice_date'],
+                'reference' => $payment->payment_number,
+                'description' => 'Direct payment '.$invoice->invoice_number,
+                'debit' => 0,
+                'credit' => $totalAmount,
+                'status' => 'matched',
+                'created_by' => $request->user()->id,
+            ]);
+
+            $invoice->update([
+                'journal_id' => $journal->id,
+                'posted_by' => $request->user()->id,
+                'posted_at' => now(),
+            ]);
+
+            return $invoice->fresh();
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Direct receipt/invoice berhasil dibuat dan dibayar.',
+            'data' => $this->formatInvoice($invoice->load(['vendor:id,code,name', 'lines'])),
+        ], Response::HTTP_CREATED);
     }
 
     public function createDirectInvoice(PurchaseRequest $purchaseRequest, Request $request): JsonResponse
@@ -733,11 +1240,13 @@ class ProcurementFulfillmentController extends Controller
             $invoice = SupplierInvoice::create([
                 'purchase_request_id' => $purchaseRequest->id,
                 'vendor_id' => $purchaseRequest->vendor_id,
-                'invoice_number' => 'DIR-'.$purchaseRequest->pr_number.'-'.now()->format('YmdHis').'-'.random_int(100, 999),
+                'invoice_number' => $data['invoice_number'] ?: ('DIR-'.$purchaseRequest->pr_number.'-'.now()->format('YmdHis').'-'.random_int(100, 999)),
                 'invoice_date' => $data['invoice_date'],
                 'due_date' => $data['due_date'] ?? null,
+                'payment_method' => $data['payment_method'],
                 'notes' => trim(($data['notes'] ?? '')."\nPayment method: ".strtoupper($data['payment_method'])),
                 'status' => 'paid',
+                'source_type' => 'direct_receipt_invoice',
                 // Direct Receipt/Invoice does not use 3-way matching, but the
                 // column only accepts the standard match enum values.
                 'match_status' => 'unchecked',
@@ -882,25 +1391,71 @@ class ProcurementFulfillmentController extends Controller
 
     public function threeWayMatch(Request $request, SupplierInvoice $supplierInvoice): JsonResponse
     {
-        $this->ensureRelatedScope($request, SupplierInvoice::class, $supplierInvoice->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        if ($supplierInvoice->purchase_order_id) {
+            $this->ensureRelatedScope($request, SupplierInvoice::class, $supplierInvoice->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        }
         if ($supplierInvoice->status === 'posted' || $supplierInvoice->status === 'paid') {
             throw ValidationException::withMessages(['status' => 'Invoice yang sudah diposting atau dibayar tidak dapat di-match ulang.']);
         }
-        $supplierInvoice->load(['purchaseOrder.lines', 'goodsReceipt.lines', 'lines']);
+        $supplierInvoice->load(['purchaseOrder.lines', 'purchaseOrder.purchaseRequest.lines', 'purchaseOrder.scns', 'contract.scns', 'contract.goodsReceipts.lines', 'goodsReceipt.lines', 'supplierContractNotification', 'lines']);
 
-        $poTotal = round((float) $supplierInvoice->purchaseOrder?->lines->sum('total_amount'), 2);
-        $grnTotal = 0;
-        foreach ($supplierInvoice->goodsReceipt?->lines ?? [] as $line) {
-            $poLine = $supplierInvoice->purchaseOrder?->lines->firstWhere('id', $line->purchase_order_line_id);
-            $grnTotal += round((float) $line->received_quantity * (float) ($poLine?->unit_price ?? 0), 2);
+        $invoiceTotal = round((float) ($supplierInvoice->lines->sum('total_amount') ?: $supplierInvoice->total_amount), 2);
+        $sourceTotal = 0.0;
+        $receivedTotal = 0.0;
+        $acceptable = true;
+
+        if ($supplierInvoice->purchaseOrder) {
+            $sourceTotal = round((float) $supplierInvoice->purchaseOrder->lines->sum('total_amount'), 2);
+            $isServicePo = $supplierInvoice->purchaseOrder->purchaseRequest?->lines->contains(
+                fn ($line) => in_array(strtolower((string) ($line->item_type ?: 'goods')), ['service', 'hotel'], true),
+            );
+
+            if ($isServicePo) {
+                $scn = $supplierInvoice->supplierContractNotification
+                    ?: $supplierInvoice->purchaseOrder->scns->first(fn ($item) => $item->status === 'issued');
+                $acceptable = $scn !== null && $scn->status === 'issued' && $scn->acceptable_for_payment !== false;
+                if ($acceptable) {
+                    $scnLinesTotal = collect((array) ($scn->service_lines ?? []))->sum(function ($item) {
+                        if (! is_array($item)) return 0;
+                        if (isset($item['total_amount'])) return (float) $item['total_amount'];
+                        return (float) ($item['quantity'] ?? 0) * (float) ($item['unit_price'] ?? 0);
+                    });
+                    $receivedTotal = $scnLinesTotal > 0 ? round($scnLinesTotal, 2) : $sourceTotal;
+                }
+            } else {
+                $acceptable = $supplierInvoice->goodsReceipt?->acceptable_for_payment !== false;
+                foreach ($supplierInvoice->goodsReceipt?->lines ?? [] as $line) {
+                    $poLine = $supplierInvoice->purchaseOrder->lines->firstWhere('id', $line->purchase_order_line_id);
+                    $receivedTotal += round((float) $line->received_quantity * (float) ($poLine?->unit_price ?? 0), 2);
+                }
+                $receivedTotal = round($receivedTotal, 2);
+            }
+        } elseif ($supplierInvoice->contract) {
+            $sourceTotal = round((float) $supplierInvoice->contract->total_value, 2);
+            if ($supplierInvoice->supplierContractNotification) {
+                $scn = $supplierInvoice->supplierContractNotification;
+                $acceptable = $scn->status === 'issued' && $scn->acceptable_for_payment !== false;
+                $receivedTotal = $acceptable ? $sourceTotal : 0.0;
+            } elseif ($supplierInvoice->goodsReceipt) {
+                $acceptable = $supplierInvoice->goodsReceipt->acceptable_for_payment !== false;
+                foreach ($supplierInvoice->goodsReceipt->lines as $line) {
+                    $lineTotal = (float) ($line->total_amount ?? ((float) $line->received_quantity * (float) ($line->unit_price ?? 0)));
+                    $receivedTotal += round($lineTotal, 2);
+                }
+                $receivedTotal = round($receivedTotal, 2);
+            } else {
+                $issuedScn = $supplierInvoice->contract->scns->first(fn ($item) => $item->status === 'issued' && $item->acceptable_for_payment !== false);
+                if ($issuedScn) {
+                    $receivedTotal = $sourceTotal;
+                }
+            }
         }
-        $invoiceTotal = round((float) $supplierInvoice->lines->sum('total_amount'), 2);
 
         $matchStatus = 'mismatch';
-        if ($supplierInvoice->goodsReceipt?->acceptable_for_payment !== false) {
-            if ($poTotal === $grnTotal && $poTotal === $invoiceTotal) {
+        if ($acceptable && $sourceTotal > 0) {
+            if (abs($sourceTotal - $receivedTotal) < 0.01 && abs($sourceTotal - $invoiceTotal) < 0.01) {
                 $matchStatus = 'matched';
-            } elseif ($grnTotal > 0 && $invoiceTotal <= $poTotal) {
+            } elseif ($receivedTotal > 0 && $invoiceTotal <= $sourceTotal) {
                 $matchStatus = 'partial_match';
             }
         }
@@ -915,8 +1470,8 @@ class ProcurementFulfillmentController extends Controller
             'message' => '3-way match selesai.',
             'data' => [
                 'invoice_id' => $supplierInvoice->id,
-                'po_total' => $poTotal,
-                'grn_total' => round($grnTotal, 2),
+                'po_total' => $sourceTotal,
+                'grn_total' => round($receivedTotal, 2),
                 'invoice_total' => $invoiceTotal,
                 'match_status' => $matchStatus,
             ],
@@ -1025,6 +1580,9 @@ class ProcurementFulfillmentController extends Controller
             'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('po', $po, request()->user()),
             'subtotal_amount' => $po->getAttribute('subtotal_amount'),
             'total_amount' => $po->getAttribute('total_amount'),
+            'selected_quotation_id' => $po->getAttribute('selected_quotation_id'),
+            'pr_estimated_total' => $po->getAttribute('pr_estimated_total'),
+            'price_variance' => $po->getAttribute('price_variance'),
             'approved_by_name' => $approvedBy?->name,
             'approved_at' => $po->getAttribute('approved_at')?->toISOString(),
             'quotations' => ($rfq?->quotations ?? collect())->map(function ($quotation) use ($po) {
@@ -1080,25 +1638,27 @@ class ProcurementFulfillmentController extends Controller
     {
         $grn->loadMissing($this->grnRelations());
         $po = $grn->purchaseOrder;
-        $pr = $po?->purchaseRequest;
-        $vendor = $po?->vendor;
+        $contract = $grn->contract;
+        $pr = $po?->purchaseRequest ?: $contract?->purchaseRequest;
+        $vendor = $po?->vendor ?: $contract?->vendor;
         $lines = $grn->lines->map(function ($line) use ($po, $pr) {
             $poLine = $line->purchaseOrderLine;
             $receivedQuantity = (float) $line->received_quantity;
-            $unitPrice = (float) ($poLine?->unit_price ?? 0);
+            $unitPrice = (float) ($poLine?->unit_price ?? $line->unit_price ?? 0);
             return [
                 'id' => $line->id,
                 'purchase_order_line_id' => $line->purchase_order_line_id,
+                'purchase_request_line_id' => $line->purchase_request_line_id,
                 'pr_number' => $pr?->pr_number,
                 'line_item' => $poLine?->pr_line_item_no ?: $poLine?->line_order,
-                'item_description' => $poLine?->item_description,
-                'unit' => $poLine?->unit,
+                'item_description' => $poLine?->item_description ?: $line->item_description,
+                'unit' => $poLine?->unit ?: $line->unit,
                 'quantity_expected' => $poLine?->quantity,
                 'received_quantity' => $line->received_quantity,
                 'quality_check' => $line->quality_check,
                 'comment' => $line->comment,
-                'unit_price' => $poLine?->unit_price,
-                'total_amount' => round($receivedQuantity * $unitPrice, 2),
+                'unit_price' => $poLine?->unit_price ?? $line->unit_price,
+                'total_amount' => $line->total_amount !== null ? round((float) $line->total_amount, 2) : round($receivedQuantity * $unitPrice, 2),
             ];
         })->values();
 
@@ -1108,13 +1668,16 @@ class ProcurementFulfillmentController extends Controller
             'fiscal_year' => $grn->fiscalYear?->only(['id', 'year', 'name']),
             'grn_number' => $grn->grn_number,
             'purchase_order_id' => $grn->purchase_order_id,
+            'contract_id' => $grn->contract_id,
             'po_number' => $po?->po_number,
+            'contract_number' => $contract?->contract_number,
             'purchase_order' => $po ? ['id' => $po->id, 'po_number' => $po->po_number, 'pr_number' => $pr?->pr_number, 'vendor_name' => $vendor?->name] : null,
+            'contract' => $contract ? ['id' => $contract->id, 'contract_number' => $contract->contract_number, 'title' => $contract->title, 'vendor_name' => $vendor?->name ?: $contract->vendor_name] : null,
             'pr_number' => $pr?->pr_number,
             'purchase_request' => $pr ? ['id' => $pr->id, 'pr_number' => $pr->pr_number, 'project_name' => $pr->project?->name, 'donor_name' => $pr->donor_name] : null,
-            'vendor_name' => $vendor?->name,
-            'supplier_name' => $vendor?->name,
-            'received_from' => $vendor?->name ?: $grn->donor_name,
+            'vendor_name' => $vendor?->name ?: $contract?->vendor_name,
+            'supplier_name' => $vendor?->name ?: $contract?->vendor_name,
+            'received_from' => $vendor?->name ?: ($contract?->vendor_name ?: $grn->donor_name),
             'receipt_date' => $grn->receipt_date?->toDateString(),
             'grn_date' => $grn->receipt_date?->toDateString(),
             'supplier_waybill_number' => $grn->supplier_waybill_number,
@@ -1160,6 +1723,10 @@ class ProcurementFulfillmentController extends Controller
             'purchaseOrder.purchaseRequest:id,pr_number,project_id,donor_name',
             'purchaseOrder.purchaseRequest.project:id,code,name',
             'purchaseOrder.vendor:id,code,name',
+            'contract:id,purchase_request_id,vendor_id,vendor_name,contract_number,title',
+            'contract.purchaseRequest:id,pr_number,project_id,donor_name',
+            'contract.purchaseRequest.project:id,code,name',
+            'contract.vendor:id,code,name',
             'lines.purchaseOrderLine:id,purchase_order_id,item_description,unit,quantity,unit_price,pr_line_item_no,line_order',
         ];
     }
@@ -1167,11 +1734,14 @@ class ProcurementFulfillmentController extends Controller
     private function formatInvoice(SupplierInvoice $invoice): array
     {
         $invoice->load([
-            'purchaseOrder:id,purchase_request_id,po_number',
+            'purchaseOrder:id,purchase_request_id,po_number,payment_method',
             'purchaseOrder.purchaseRequest:id,pr_number,project_id,donor_name',
             'purchaseOrder.purchaseRequest.project:id,code,name,grant_agreement_id',
             'purchaseOrder.purchaseRequest.project.grantAgreement:id,grant_no,agreement_name,donor_id',
             'purchaseOrder.purchaseRequest.project.grantAgreement.donor:id,code,name',
+            'contract:id,contract_number,title,project_name,donor_name,vendor_name,payment_method',
+            'goodsReceipt:id,grn_number',
+            'supplierContractNotification:id,scn_number,status',
             'purchaseRequest:id,pr_number,project_id,donor_name',
             'purchaseRequest.project:id,code,name,grant_agreement_id',
             'purchaseRequest.project.grantAgreement:id,grant_no,agreement_name,donor_id',
@@ -1191,11 +1761,19 @@ class ProcurementFulfillmentController extends Controller
             'fiscal_year_id' => $invoice->fiscal_year_id,
             'fiscal_year' => $invoice->fiscalYear?->only(['id', 'year', 'name']),
             'invoice_number' => $invoice->invoice_number,
+            'purchase_order_id' => $invoice->purchase_order_id,
+            'contract_id' => $invoice->contract_id,
+            'goods_receipt_id' => $invoice->goods_receipt_id,
+            'supplier_contract_notification_id' => $invoice->supplier_contract_notification_id,
             'po_number' => $invoice->purchaseOrder?->po_number,
+            'contract_number' => $invoice->contract?->contract_number,
             'grn_number' => $invoice->goodsReceipt?->grn_number,
-            'vendor_name' => $invoice->vendor?->name,
-            'fund_grant' => $line?->source_of_fund ?: ($grant?->donor?->name ?: ($grant?->agreement_name ?: ($purchaseRequest?->donor_name ?: $purchaseRequest?->project?->name))),
+            'scn_number' => $invoice->supplierContractNotification?->scn_number,
+            'vendor_name' => $invoice->vendor?->name ?: $invoice->contract?->vendor_name,
+            'fund_grant' => $line?->source_of_fund ?: ($grant?->donor?->name ?: ($grant?->agreement_name ?: ($purchaseRequest?->donor_name ?: ($purchaseRequest?->project?->name ?: ($invoice->contract?->donor_name ?: $invoice->contract?->project_name))))),
             'currency_code' => strtoupper((string) ($invoice->currency_code ?: $line?->currency ?: $line?->budgetLine?->currency?->code ?: 'IDR')),
+            'payment_method' => $invoice->payment_method ?: $invoice->purchaseOrder?->payment_method ?: $invoice->contract?->payment_method,
+            'source_type' => $invoice->source_type,
             'tax' => $invoice->tax ? ['id' => $invoice->tax->id, 'code' => $invoice->tax->code, 'name' => $invoice->tax->name, 'tax_type' => $invoice->tax->tax_type, 'rate_percent' => $invoice->tax->rate_percent] : null,
             'invoice_date' => $invoice->invoice_date?->toDateString(),
             'due_date' => $invoice->due_date?->toDateString(),

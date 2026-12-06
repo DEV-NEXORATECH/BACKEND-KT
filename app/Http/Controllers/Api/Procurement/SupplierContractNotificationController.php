@@ -1,6 +1,7 @@
 <?php
 namespace App\Http\Controllers\Api\Procurement;
 use App\Http\Controllers\Controller;
+use App\Models\Procurement\Contract;
 use App\Models\Procurement\PurchaseOrder;
 use App\Models\Procurement\SupplierContractNotification;
 use App\Services\Rbac\DataScopeService;
@@ -13,8 +14,17 @@ class SupplierContractNotificationController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
-        $query = SupplierContractNotification::with(['fiscalYear:id,year,name','vendor:id,code,name','purchaseRequest:id,pr_number','purchaseOrder:id,po_number']);
-        app(DataScopeService::class)->applyRelatedProjectScope($query, $request->user(), 'created_by', 'purchaseRequest');
+        $query = SupplierContractNotification::with(['fiscalYear:id,year,name','vendor:id,code,name','purchaseRequest:id,pr_number','purchaseOrder:id,po_number','contract:id,contract_number,title,status,total_value']);
+        if (! app(DataScopeService::class)->canAccessAll($request->user())) {
+            $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
+            $query->where(function ($inner) use ($request, $projectIds) {
+                $inner->where('created_by', $request->user()->id);
+                if ($projectIds !== []) {
+                    $inner->orWhereHas('purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
+                        ->orWhereHas('contract', fn ($q) => $q->whereIn('project_id', $projectIds));
+                }
+            });
+        }
         $query->when($request->filled('search'), fn ($q) => $q->where(function ($nested) use ($request) { $term = '%'.$request->query('search').'%'; $nested->where('scn_number', 'like', $term)->orWhere('subject', 'like', $term); }));
         $query->when($request->filled('status'), fn ($q) => $q->where('status', $request->query('status')));
         $rows = $query->latest('id')->when($request->has('page') || $request->has('per_page'), fn ($q) => $q->paginate(min(100, max(1, (int) $request->query('per_page', 10)))), fn ($q) => $q->get());
@@ -24,13 +34,14 @@ class SupplierContractNotificationController extends Controller
         });
         return response()->json(['success' => true, 'data' => $items, 'meta' => $rows instanceof \Illuminate\Pagination\LengthAwarePaginator ? ['current_page' => $rows->currentPage(), 'last_page' => $rows->lastPage(), 'per_page' => $rows->perPage(), 'total' => $rows->total()] : null]);
     }
-    public function show(SupplierContractNotification $supplierContractNotification): JsonResponse { $item = $supplierContractNotification->load(['vendor:id,code,name','purchaseRequest:id,pr_number','purchaseOrder:id,po_number']); $item->setAttribute('approval_progress', app(ApprovalWorkflowService::class)->progressFor('scn', $item, request()->user())); return response()->json(['success'=>true,'data'=>$item]); }
+    public function show(SupplierContractNotification $supplierContractNotification): JsonResponse { $item = $supplierContractNotification->load(['vendor:id,code,name','purchaseRequest:id,pr_number','purchaseOrder:id,po_number','contract:id,contract_number,title,status,total_value']); $item->setAttribute('approval_progress', app(ApprovalWorkflowService::class)->progressFor('scn', $item, request()->user())); return response()->json(['success'=>true,'data'=>$item]); }
     public function update(Request $request, SupplierContractNotification $supplierContractNotification): JsonResponse { if ($supplierContractNotification->status !== 'draft') throw ValidationException::withMessages(['status'=>'SCN hanya dapat diubah saat draft.']); $data=$request->validate(['notification_date'=>['sometimes','date'],'completion_date'=>['nullable','date'],'subject'=>['sometimes','string','max:200'],'notes'=>['nullable','string'],'supplier_reference_number'=>['nullable','string','max:100'],'receiving_location'=>['nullable','string','max:255'],'donor_name'=>['nullable','string','max:255'],'remarks'=>['nullable','string'],'acceptable_for_payment'=>['nullable','boolean'],'receipt_by_name'=>['nullable','string','max:255'],'receipt_by_position'=>['nullable','string','max:255'],'requester_name'=>['nullable','string','max:255'],'requester_position'=>['nullable','string','max:255'],'service_lines'=>['nullable','array']]); $supplierContractNotification->update($data); return response()->json(['success'=>true,'message'=>'SCN berhasil diperbarui.','data'=>$supplierContractNotification->fresh(['vendor:id,code,name','purchaseRequest:id,pr_number','purchaseOrder:id,po_number'])]); }
     public function store(Request $request): JsonResponse
     {
         $data = $request->validate([
             'purchase_request_id' => ['nullable', 'integer', 'exists:purchase_requests,id'],
             'purchase_order_id' => ['nullable', 'integer', 'exists:purchase_orders,id'],
+            'contract_id' => ['nullable', 'integer', 'exists:procurement_contracts,id'],
             'vendor_id' => ['nullable', 'integer', 'exists:vendors,id'],
             'notification_date' => ['required', 'date'],
             'completion_date' => ['nullable', 'date'],
@@ -48,6 +59,12 @@ class SupplierContractNotificationController extends Controller
             'service_lines' => ['nullable', 'array'],
         ]);
 
+        if (! empty($data['purchase_order_id']) && ! empty($data['contract_id'])) {
+            throw ValidationException::withMessages([
+                'contract_id' => 'SCN hanya boleh ditautkan ke Purchase Order atau Contract, tidak keduanya.',
+            ]);
+        }
+
         if (! empty($data['purchase_order_id'])) {
             $purchaseOrder = PurchaseOrder::with('purchaseRequest.lines')->findOrFail($data['purchase_order_id']);
             if ($purchaseOrder->status !== 'approved') {
@@ -61,12 +78,27 @@ class SupplierContractNotificationController extends Controller
             }
         }
 
+        if (! empty($data['contract_id'])) {
+            $contract = Contract::with('purchaseRequest.lines')->findOrFail($data['contract_id']);
+            if (! in_array($contract->status, ['active', 'ongoing'], true)) {
+                throw ValidationException::withMessages(['contract_id' => 'SCN hanya dapat dibuat dari Contract berstatus active atau ongoing.']);
+            }
+            if ($contract->purchaseRequest && ! $contract->purchaseRequest->lines->contains(fn ($line) => in_array(strtolower((string) ($line->item_type ?: 'goods')), ['service', 'hotel'], true))) {
+                throw ValidationException::withMessages(['contract_id' => 'Contract barang harus menggunakan GRN, bukan SCN.']);
+            }
+            $data['vendor_id'] = $data['vendor_id'] ?? $contract->vendor_id;
+            $data['purchase_request_id'] = $data['purchase_request_id'] ?? $contract->purchase_request_id;
+            $data['donor_name'] = $data['donor_name'] ?? $contract->donor_name;
+        }
+
         $existing = null;
-        if (! empty($data['purchase_order_id']) || ! empty($data['purchase_request_id'])) {
+        if (! empty($data['purchase_order_id']) || ! empty($data['contract_id']) || ! empty($data['purchase_request_id'])) {
             $existingQuery = SupplierContractNotification::query()
                 ->whereNotIn('status', ['cancelled']);
             if (! empty($data['purchase_order_id'])) {
                 $existingQuery->where('purchase_order_id', $data['purchase_order_id']);
+            } elseif (! empty($data['contract_id'])) {
+                $existingQuery->where('contract_id', $data['contract_id']);
             } else {
                 $existingQuery->where('purchase_request_id', $data['purchase_request_id']);
             }
@@ -86,7 +118,7 @@ class SupplierContractNotificationController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Services Completion Note berhasil dibuat.',
-            'data' => $item->load(['vendor:id,code,name', 'purchaseRequest:id,pr_number', 'purchaseOrder:id,po_number']),
+            'data' => $item->load(['vendor:id,code,name', 'purchaseRequest:id,pr_number', 'purchaseOrder:id,po_number', 'contract:id,contract_number,title,status,total_value']),
         ], Response::HTTP_CREATED);
     }
     public function submit(Request $request, SupplierContractNotification $supplierContractNotification, ApprovalWorkflowService $workflow): JsonResponse {
@@ -103,6 +135,6 @@ class SupplierContractNotificationController extends Controller
         $supplierContractNotification->update(['status'=>'issued','issued_at'=>now()]);
         return response()->json(['success'=>true,'message'=>'SCN berhasil diterbitkan.','data'=>$supplierContractNotification->fresh()]);
     }
-    private function approvalAmount(SupplierContractNotification $scn): float { return (float) ($scn->purchaseOrder?->total_amount ?? 0); }
+    private function approvalAmount(SupplierContractNotification $scn): float { return (float) ($scn->purchaseOrder?->total_amount ?? $scn->contract?->total_value ?? 0); }
     public function cancel(SupplierContractNotification $supplierContractNotification): JsonResponse { if (!in_array($supplierContractNotification->status, ['draft','issued'], true)) throw ValidationException::withMessages(['status'=>'SCN tidak dapat dibatalkan dari status saat ini.']); $supplierContractNotification->update(['status'=>'cancelled']); return response()->json(['success'=>true,'message'=>'SCN berhasil dibatalkan.','data'=>$supplierContractNotification->fresh()]); }
 }

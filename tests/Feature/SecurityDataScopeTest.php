@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Master\ApprovalMatrix;
 use App\Models\Master\BudgetCategory;
 use App\Models\Master\BudgetLine;
 use App\Models\Asset\FixedAsset;
@@ -22,6 +23,17 @@ class SecurityDataScopeTest extends TestCase
     public function test_purchase_request_staff_scope_blocks_other_users_records_and_spoofing(): void
     {
         [$userA, $userB, $budgetLine] = $this->usersWithRole(['procurement.pr.view', 'procurement.pr.create', 'procurement.pr.submit']);
+        $approverRole = Role::create(['name' => 'Scope Approver', 'slug' => 'scope-approver']);
+        $approver = User::factory()->create(['role_id' => $approverRole->id, 'is_active' => true]);
+        ApprovalMatrix::create([
+            'module' => 'procurement',
+            'level' => 1,
+            'min_amount' => 0,
+            'max_amount' => 999999999999,
+            'approver_role_id' => $approverRole->id,
+            'approver_user_id' => $approver->id,
+            'is_active' => true,
+        ]);
 
         $created = $this->actingAs($userA, 'sanctum')
             ->postJson('/api/v1/procurement/purchase-requests', [
@@ -29,7 +41,7 @@ class SecurityDataScopeTest extends TestCase
                 'requester_id' => $userB->id,
                 'justification' => 'Scoped PR',
                 'lines' => [
-                    ['budget_line_id' => $budgetLine->id, 'item_description' => 'Supplies', 'quantity' => 1, 'unit_price' => 100],
+                    ['budget_line_id' => $budgetLine->id, 'item_type' => 'goods', 'item_description' => 'Supplies', 'quantity' => 1, 'unit_price' => 3000000],
                 ],
             ])
             ->assertCreated()

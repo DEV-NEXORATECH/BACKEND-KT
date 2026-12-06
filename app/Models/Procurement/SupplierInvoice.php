@@ -24,7 +24,7 @@ class SupplierInvoice extends Model
 {
     use SoftDeletes, AuditTrailTrait, FiscalYearScopedTrait;
 
-    protected $fillable = ['fiscal_year_id', 'purchase_request_id', 'purchase_order_id', 'goods_receipt_id', 'vendor_id', 'tax_id', 'invoice_number', 'reference_number', 'coa_id', 'invoice_date', 'due_date', 'currency_code', 'exchange_rate', 'functional_currency_code', 'original_amount', 'converted_amount', 'rate_source', 'rate_date', 'fx_gain_loss', 'status', 'match_status', 'total_amount', 'paid_amount', 'notes', 'attachments', 'journal_id', 'posted_at', 'posted_by', 'created_by', 'updated_by', 'deleted_by', 'source_type'];
+    protected $fillable = ['fiscal_year_id', 'purchase_request_id', 'purchase_order_id', 'contract_id', 'goods_receipt_id', 'supplier_contract_notification_id', 'vendor_id', 'tax_id', 'invoice_number', 'reference_number', 'coa_id', 'invoice_date', 'due_date', 'currency_code', 'payment_method', 'exchange_rate', 'functional_currency_code', 'original_amount', 'converted_amount', 'rate_source', 'rate_date', 'fx_gain_loss', 'status', 'match_status', 'total_amount', 'paid_amount', 'notes', 'attachments', 'journal_id', 'posted_at', 'posted_by', 'created_by', 'updated_by', 'deleted_by', 'source_type'];
 
     protected $casts = ['invoice_date' => 'date', 'due_date' => 'date', 'rate_date' => 'date', 'exchange_rate' => 'decimal:6', 'original_amount' => 'decimal:2', 'converted_amount' => 'decimal:2', 'fx_gain_loss' => 'decimal:2', 'total_amount' => 'decimal:2', 'paid_amount' => 'decimal:2', 'attachments' => 'array', 'posted_at' => 'datetime'];
 
@@ -41,6 +41,16 @@ class SupplierInvoice extends Model
     public function goodsReceipt(): BelongsTo
     {
         return $this->belongsTo(GoodsReceipt::class);
+    }
+
+    public function contract(): BelongsTo
+    {
+        return $this->belongsTo(Contract::class, 'contract_id');
+    }
+
+    public function supplierContractNotification(): BelongsTo
+    {
+        return $this->belongsTo(SupplierContractNotification::class, 'supplier_contract_notification_id');
     }
 
     public function vendor(): BelongsTo

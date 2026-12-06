@@ -154,6 +154,11 @@ class PurchaseRequest extends Model
         return $this->hasMany(PurchaseOrder::class);
     }
 
+    public function contracts(): HasMany
+    {
+        return $this->hasMany(Contract::class, 'purchase_request_id');
+    }
+
     public function scns(): HasMany
     {
         return $this->hasMany(SupplierContractNotification::class);

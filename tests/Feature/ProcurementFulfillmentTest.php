@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Master\BudgetCategory;
 use App\Models\Master\BudgetLine;
 use App\Models\Permission;
+use App\Models\Procurement\ProcurementWaiver;
 use App\Models\Procurement\PurchaseRequest;
 use App\Models\Role;
 use App\Models\User;
@@ -26,6 +27,7 @@ class ProcurementFulfillmentTest extends TestCase
                 'required_delivery_date' => '2026-09-25',
                 'delivery_method' => 'Hand carry',
                 'payment_terms' => 'Net 30',
+                'payment_method' => 'ebt',
                 'delivery_address' => 'Bogor Office',
                 'delivery_contact_name' => 'Delivery Contact',
                 'delivery_contact_email' => 'delivery@example.org',
@@ -54,8 +56,8 @@ class ProcurementFulfillmentTest extends TestCase
             ->assertJsonPath('data.supplier_company_name', 'Supplier Example')
             ->assertJsonPath('data.delivery_contact_name', 'Delivery Contact')
             ->assertJsonPath('data.checked_by_title', 'Campaigner')
-            ->assertJsonPath('data.subtotal_amount', '200.00')
-            ->assertJsonPath('data.total_amount', '215.00')
+            ->assertJsonPath('data.subtotal_amount', '3000000.00')
+            ->assertJsonPath('data.total_amount', '3000015.00')
             ->assertJsonPath('data.lines.0.budget_code', 'PROC-001')
             ->assertJsonPath('data.lines.0.pr_number', 'PR-001')
             ->assertJsonPath('data.lines.0.pr_line_item_no', 1)
@@ -110,7 +112,7 @@ class ProcurementFulfillmentTest extends TestCase
                 'purchase_order_line_id' => $poLineId,
                 'item_description' => 'Materials',
                 'quantity' => 2,
-                'unit_price' => 100,
+                'unit_price' => 1500000,
             ]],
         ])
             ->assertCreated()
@@ -131,8 +133,8 @@ class ProcurementFulfillmentTest extends TestCase
         $this->postJson("/api/v1/procurement/supplier-invoices/{$invoice['id']}/three-way-match")
             ->assertOk()
             ->assertJsonPath('data.match_status', 'matched')
-            ->assertJsonPath('data.po_total', 200)
-            ->assertJsonPath('data.invoice_total', 200);
+            ->assertJsonPath('data.po_total', 3000000)
+            ->assertJsonPath('data.invoice_total', 3000000);
     }
 
     private function fixture(): array
@@ -155,9 +157,9 @@ class ProcurementFulfillmentTest extends TestCase
             'budget_category_id' => $category->id,
             'line_code' => 'PROC-001',
             'description' => 'Procurement budget',
-            'unit_price' => 1000,
+            'unit_price' => 10000000,
             'quantity' => 1,
-            'total_amount' => 1000,
+            'total_amount' => 10000000,
             'is_active' => true,
         ]);
         $purchaseRequest = PurchaseRequest::create([
@@ -165,6 +167,7 @@ class ProcurementFulfillmentTest extends TestCase
             'request_date' => '2026-09-20',
             'requester_id' => $user->id,
             'justification' => 'Approved procurement',
+            'procurement_route' => 'waiver',
             'status' => 'approved',
             'approved_by' => $user->id,
             'approved_at' => now(),
@@ -174,11 +177,22 @@ class ProcurementFulfillmentTest extends TestCase
             'budget_code' => 'PROC-001',
             'unit' => 'package',
             'currency' => 'IDR',
+            'item_type' => 'goods',
             'item_description' => 'Materials',
             'quantity' => 2,
-            'unit_price' => 100,
-            'total_amount' => 200,
+            'unit_price' => 1500000,
+            'total_amount' => 3000000,
             'line_order' => 1,
+        ]);
+        ProcurementWaiver::create([
+            'waiver_number' => 'WVR-FULFILL-001',
+            'purchase_request_id' => $purchaseRequest->id,
+            'total_amount' => 3000000,
+            'description' => 'Approved waiver for fulfillment test',
+            'justification' => 'Sole qualified supplier for urgent fulfillment.',
+            'date' => '2026-09-20',
+            'status' => 'approved',
+            'created_by' => $user->id,
         ]);
 
         return [$user, $purchaseRequest];
