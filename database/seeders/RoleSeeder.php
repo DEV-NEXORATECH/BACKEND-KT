@@ -309,7 +309,7 @@ class RoleSeeder extends Seeder
                 'procurement', 'procurement-dashboard', 'procurement-purchase-request', 'procurement-rfq', 'procurement-cba', 'procurement-vendors', 'procurement-purchase-orders', 'procurement-contracts', 'procurement-scn', 'procurement-goods-receipts', 'procurement-supplier-invoices', 'procurement-waivers',
             ],
             'Procurement Panelist' => [
-                'procurement', 'procurement-cba',
+                'procurement-cba',
             ],
             'Taxes' => [
                 'taxes', 'taxes-dashboard', 'taxes-setup', 'taxes-transactions', 'taxes-pph', 'taxes-vat', 'taxes-ebupot', 'taxes-efaktur', 'taxes-calendar', 'taxes-reports', 'tax-calculator',
