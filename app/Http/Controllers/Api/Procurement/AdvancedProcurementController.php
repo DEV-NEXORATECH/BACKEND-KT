@@ -583,10 +583,15 @@ class AdvancedProcurementController extends Controller
         return response()->json(['success' => true, 'message' => 'CBA berhasil diapprove.', 'data' => $this->formatCba($cba->fresh(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation']))]);
     }
 
-    public function createPoFromCba(ComparativeBidAnalysis $cba, Request $request): JsonResponse
+    public function createPoFromCba(ComparativeBidAnalysis $cba, Request $request, ApprovalWorkflowService $workflow): JsonResponse
     {
         if ($cba->status !== 'approved') {
             throw ValidationException::withMessages(['status' => 'PO hanya dapat dibuat dari CBA approved.']);
+        }
+        $approvalProgress = $workflow->progressFor('cba', $cba, $request->user());
+        if (($approvalProgress['requires_approval'] ?? false)
+            && ! in_array($approvalProgress['status'] ?? null, ['approved', 'completed'], true)) {
+            throw ValidationException::withMessages(['approval' => 'PO belum dapat dibuat sebelum seluruh approval CBA selesai.']);
         }
         $data = $request->validate([
             'po_date' => ['required', 'date'],
