@@ -472,7 +472,7 @@ class ProcurementFulfillmentController extends Controller
         $route = $purchaseRequest->procurement_route;
         if ($amount <= 2000000) {
             throw ValidationException::withMessages([
-                'procurement_route' => 'AUTO-01 sampai Rp2.000.000 wajib menggunakan Direct Receipt/Invoice (Cash/EBT), bukan PO.',
+                'procurement_route' => 'Nominal 0 – Rp 2.000.000 wajib menggunakan Direct Receipt / Invoice (Cash / EBT), bukan PO.',
             ]);
         }
         $waiverApproved = ProcurementWaiver::query()
@@ -1100,7 +1100,7 @@ class ProcurementFulfillmentController extends Controller
 
         if ($totalAmount <= 0 || $totalAmount > ProcurementPolicyService::TIER_1_MAX) {
             throw ValidationException::withMessages([
-                'total_amount' => 'Direct Receipt/Invoice tanpa PR hanya berlaku untuk nominal 0 – Rp 2.000.000. Nominal di atas Rp 2.000.000 wajib menggunakan Purchase Request (Tier 2 ke atas).',
+                'total_amount' => 'Direct Receipt / Invoice hanya berlaku untuk nominal 0 – Rp 2.000.000. Nominal di atas Rp 2.000.000 wajib menggunakan Purchase Request.',
             ]);
         }
 
@@ -1278,7 +1278,7 @@ class ProcurementFulfillmentController extends Controller
         }
         if ($purchaseRequest->purchaseOrders()->where('status', '!=', 'cancelled')->exists()) {
             throw ValidationException::withMessages([
-                'procurement_route' => 'PR ini sudah memiliki PO. Untuk AUTO-01, batalkan PO yang belum diproses lalu gunakan Direct Receipt/Invoice.',
+                'procurement_route' => 'PR ini sudah memiliki PO. Batalkan PO yang belum diproses terlebih dahulu sebelum membuat Direct Receipt / Invoice.',
             ]);
         }
         $existingDirectInvoice = $purchaseRequest->supplierInvoices()

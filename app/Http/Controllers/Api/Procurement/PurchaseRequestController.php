@@ -666,7 +666,7 @@ class PurchaseRequestController extends Controller
         $total = round((float) collect($payload['lines'])->sum('total_amount'), 2);
         if ($total <= ProcurementPolicyService::TIER_1_MAX) {
             throw ValidationException::withMessages([
-                'lines' => 'Nominal 0 – Rp 2.000.000 (Tier 1) tidak menggunakan Purchase Request. Gunakan langsung Direct Receipt/Invoice (Cash / EBT).',
+                'lines' => 'Nominal 0 – Rp 2.000.000 menggunakan Direct Receipt / Invoice (Cash / EBT), tanpa Purchase Request.',
             ]);
         }
 

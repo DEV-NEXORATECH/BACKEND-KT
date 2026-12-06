@@ -136,7 +136,7 @@ class AdvancedProcurementController extends Controller
 
         $policy = $this->procurementThreshold((float) $purchaseRequest->total_amount);
         if ($policy['min_quotes'] === 0) {
-            throw ValidationException::withMessages(['status' => 'Nominal 0 – Rp 2.000.000 (Tier 1) menggunakan Direct Receipt/Invoice, bukan RFQ.']);
+            throw ValidationException::withMessages(['status' => 'Nominal 0 – Rp 2.000.000 menggunakan Direct Receipt / Invoice, bukan RFQ.']);
         }
         if (count($data['vendor_ids']) < $policy['min_quotes']) {
             throw ValidationException::withMessages([
@@ -145,7 +145,7 @@ class AdvancedProcurementController extends Controller
         }
         if ($policy['max_quotes'] !== null && count($data['vendor_ids']) > $policy['max_quotes']) {
             throw ValidationException::withMessages([
-                'vendor_ids' => "Tier 2 (Single Quote) maksimal mengundang {$policy['max_quotes']} vendor.",
+                'vendor_ids' => "Proses Single Quote (Rp 2.000.001 – Rp 10.000.000) maksimal mengundang {$policy['max_quotes']} vendor.",
             ]);
         }
 
@@ -231,7 +231,7 @@ class AdvancedProcurementController extends Controller
         }
         if ($policy['max_quotes'] !== null && $rfq->quotations()->count() >= $policy['max_quotes']) {
             throw ValidationException::withMessages([
-                'quotations' => "Tier {$policy['tier']} (Single Quote) hanya mengizinkan maksimal {$policy['max_quotes']} quotation.",
+                'quotations' => "Proses Single Quote (Rp 2.000.001 – Rp 10.000.000) hanya mengizinkan maksimal {$policy['max_quotes']} quotation.",
             ]);
         }
         if ($existingQuotation) {
