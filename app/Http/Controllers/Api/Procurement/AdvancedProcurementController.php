@@ -41,7 +41,20 @@ class AdvancedProcurementController extends Controller
 
     public function cbas(Request $request): JsonResponse
     {
+        $user = $request->user();
+        $hasViewPermission = $user->hasPermission('procurement.cba.view');
+        $assignedCbaIds = $hasViewPermission
+            ? []
+            : app(ApprovalWorkflowService::class)->assignedApprovableIdsFor($user, 'cba', ComparativeBidAnalysis::class);
+
+        if (! $hasViewPermission && $assignedCbaIds === []) {
+            abort(Response::HTTP_FORBIDDEN, 'Anda tidak memiliki izin untuk melakukan tindakan ini.');
+        }
+
         $query = $this->rfqListingQuery($request)->whereHas('quotations');
+        if (! $hasViewPermission) {
+            $query->whereHas('cba', fn ($q) => $q->whereIn('id', $assignedCbaIds));
+        }
         // CBA viewers/panelists need to see the RFQs assigned for evaluation,
         // even when they did not create the RFQ or own its project.
         $rfqRows = $query->latest('id')->get()->map(function ($rfq) {
@@ -51,6 +64,7 @@ class AdvancedProcurementController extends Controller
         $standalone = ComparativeBidAnalysis::with(['purchaseRequest.lines', 'selectedVendor:id,code,name', 'selectedQuotation'])
             ->whereNull('rfq_id')
             ->whereNotNull('purchase_request_id')
+            ->when(! $hasViewPermission, fn ($q) => $q->whereIn('id', $assignedCbaIds))
             ->when($request->filled('fiscal_year_id'), fn ($q) => $q->whereHas('purchaseRequest', fn ($pr) => $pr->where('fiscal_year_id', (int) $request->query('fiscal_year_id'))))
             ->get()
             ->map(function ($cba) {

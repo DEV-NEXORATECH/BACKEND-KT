@@ -59,7 +59,14 @@ class ApprovalWorkflowService
             }
             // A rejected document may be corrected and submitted again. Reset
             // the historical run actions so its next approval starts cleanly.
-            if (in_array($run->status, ['rejected', 'returned_for_revision'], true) || $returnedForRevision) {
+            // Also refresh unacted in_progress runs when the resolved matrix
+            // chain changed (e.g. after fixing project/dimension inheritance).
+            $existingMatrixIds = $run->actions()->orderBy('level')->pluck('approval_matrix_id')->map(fn ($id) => (int) $id)->all();
+            $targetMatrixIds = $matrices->sortBy('level')->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+            $unactedRunChanged = $run->status === 'in_progress'
+                && $run->actions()->whereIn('status', ['approved', 'rejected'])->doesntExist()
+                && $existingMatrixIds !== $targetMatrixIds;
+            if (in_array($run->status, ['rejected', 'returned_for_revision'], true) || $returnedForRevision || $unactedRunChanged) {
                 $run->actions()->delete();
                 $run->update(['status' => 'in_progress', 'current_level' => $matrices->min('level'), 'submitted_by' => $submittedBy, 'completed_at' => null]);
             }
@@ -674,11 +681,20 @@ class ApprovalWorkflowService
         ])->where(['module' => $module, 'approvable_type' => $entity::class, 'approvable_id' => $entity->getKey()])->first();
     }
 
-    private function matricesFor(string $module, Model $entity, float $amount)
+    private function resolveEntityFiscalYearId(Model $entity): ?int
     {
         $fiscalYearId = $entity->getAttribute('fiscal_year_id');
         if (! $fiscalYearId) {
+            foreach ($this->relatedDimensionSources($entity) as $source) {
+                if ($source->getAttribute('fiscal_year_id')) {
+                    $fiscalYearId = $source->getAttribute('fiscal_year_id');
+                    break;
+                }
+            }
+        }
+        if (! $fiscalYearId) {
             $date = $entity->getAttribute('request_date')
+                ?: $entity->getAttribute('analysis_date')
                 ?: $entity->getAttribute('transaction_date')
                 ?: $entity->getAttribute('journal_date')
                 ?: $entity->getAttribute('created_at');
@@ -688,6 +704,80 @@ class ApprovalWorkflowService
                     ->get()->pipe(fn ($years) => $years->count() === 1 ? $years->first()->id : null);
             }
         }
+        return $fiscalYearId ? (int) $fiscalYearId : null;
+    }
+
+    /** Return parent procurement/finance records that carry project/donor/department/fiscal_year dimensions. */
+    private function relatedDimensionSources(Model $entity): array
+    {
+        $sources = [];
+        if ($entity instanceof \App\Models\Procurement\ComparativeBidAnalysis) {
+            $pr = $entity->purchase_request_id
+                ? \App\Models\Procurement\PurchaseRequest::withoutGlobalScope('fiscal_year_context')->find($entity->purchase_request_id)
+                : null;
+            $rfq = $entity->rfq_id
+                ? \App\Models\Procurement\Rfq::withoutGlobalScope('fiscal_year_context')->find($entity->rfq_id)
+                : null;
+            if (! $pr && $rfq?->purchase_request_id) {
+                $pr = \App\Models\Procurement\PurchaseRequest::withoutGlobalScope('fiscal_year_context')->find($rfq->purchase_request_id);
+            }
+            if ($pr) $sources[] = $pr;
+            if ($rfq) $sources[] = $rfq;
+        } elseif ($entity instanceof \App\Models\Procurement\PurchaseOrder) {
+            if ($entity->purchase_request_id) {
+                $pr = \App\Models\Procurement\PurchaseRequest::withoutGlobalScope('fiscal_year_context')->find($entity->purchase_request_id);
+                if ($pr) $sources[] = $pr;
+            }
+        } elseif ($entity instanceof \App\Models\Procurement\SupplierContractNotification) {
+            if ($entity->purchase_request_id) {
+                $pr = \App\Models\Procurement\PurchaseRequest::withoutGlobalScope('fiscal_year_context')->find($entity->purchase_request_id);
+                if ($pr) $sources[] = $pr;
+            }
+            if ($entity->purchase_order_id) {
+                $po = \App\Models\Procurement\PurchaseOrder::withoutGlobalScope('fiscal_year_context')->find($entity->purchase_order_id);
+                if ($po) {
+                    $sources[] = $po;
+                    if ($po->purchase_request_id) {
+                        $pr = \App\Models\Procurement\PurchaseRequest::withoutGlobalScope('fiscal_year_context')->find($po->purchase_request_id);
+                        if ($pr) $sources[] = $pr;
+                    }
+                }
+            }
+            if ($entity->contract_id) {
+                $contract = \App\Models\Procurement\Contract::withoutGlobalScope('fiscal_year_context')->find($entity->contract_id);
+                if ($contract) $sources[] = $contract;
+            }
+        } elseif ($entity instanceof \App\Models\Procurement\SupplierInvoice) {
+            if ($entity->purchase_request_id) {
+                $pr = \App\Models\Procurement\PurchaseRequest::withoutGlobalScope('fiscal_year_context')->find($entity->purchase_request_id);
+                if ($pr) $sources[] = $pr;
+            }
+            if ($entity->purchase_order_id) {
+                $po = \App\Models\Procurement\PurchaseOrder::withoutGlobalScope('fiscal_year_context')->find($entity->purchase_order_id);
+                if ($po) {
+                    $sources[] = $po;
+                    if ($po->purchase_request_id) {
+                        $pr = \App\Models\Procurement\PurchaseRequest::withoutGlobalScope('fiscal_year_context')->find($po->purchase_request_id);
+                        if ($pr) $sources[] = $pr;
+                    }
+                }
+            }
+            if ($entity->contract_id) {
+                $contract = \App\Models\Procurement\Contract::withoutGlobalScope('fiscal_year_context')->find($entity->contract_id);
+                if ($contract) $sources[] = $contract;
+            }
+        } elseif ($entity instanceof \App\Models\Procurement\ProcurementWaiver) {
+            if ($entity->purchase_request_id) {
+                $pr = \App\Models\Procurement\PurchaseRequest::withoutGlobalScope('fiscal_year_context')->find($entity->purchase_request_id);
+                if ($pr) $sources[] = $pr;
+            }
+        }
+        return $sources;
+    }
+
+    private function matricesFor(string $module, Model $entity, float $amount)
+    {
+        $fiscalYearId = $this->resolveEntityFiscalYearId($entity);
 
         // The nominal threshold determines the highest level reached. Every
         // lower level must then be completed in sequence before that level.
@@ -745,7 +835,15 @@ class ApprovalWorkflowService
         if ($entity instanceof \App\Models\Accounting\Journal) {
             return $entity->lines()->whereNotNull($field)->reorder()->distinct()->pluck($field)->map(fn ($id) => (int)$id)->all();
         }
-        return $entity->getAttribute($field) ? [(int)$entity->getAttribute($field)] : [];
+        if ($entity->getAttribute($field)) {
+            return [(int) $entity->getAttribute($field)];
+        }
+        foreach ($this->relatedDimensionSources($entity) as $source) {
+            if ($source->getAttribute($field)) {
+                return [(int) $source->getAttribute($field)];
+            }
+        }
+        return [];
     }
 
     private function matchesApprover($action, User $user, ?Model $entity = null): bool
@@ -762,7 +860,8 @@ class ApprovalWorkflowService
             foreach (['project_id', 'donor_id', 'department_id'] as $field) {
                 if ($matrix->$field && $this->dimensionIds($entity, $field) !== [(int)$matrix->$field]) return false;
             }
-            if ($matrix->fiscal_year_id && (int)$matrix->fiscal_year_id !== (int)$entity->getAttribute('fiscal_year_id')) return false;
+            $entityFiscalYearId = $this->resolveEntityFiscalYearId($entity);
+            if ($matrix->fiscal_year_id && (int)$matrix->fiscal_year_id !== (int)$entityFiscalYearId) return false;
         }
         // CBA approval must follow its configured committee/approval matrix;
         // Super Admin may inspect it but must not bypass the designated approver.

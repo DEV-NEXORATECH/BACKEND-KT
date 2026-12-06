@@ -50,7 +50,7 @@ class PurchaseRequestController extends Controller
         'rfqs.quotations:id,rfq_id,attachment_name,attachment_path',
         'rfqs.cba:id,rfq_id,status',
         'waivers:id,purchase_request_id,status',
-        'supplierInvoices:id,purchase_request_id,invoice_number,status,match_status,total_amount',
+        'supplierInvoices:id,purchase_request_id,purchase_order_id,contract_id,invoice_number,status,match_status,total_amount',
         'purchaseOrders:id,purchase_request_id,po_number,status,approved_at',
         'purchaseOrders.goodsReceipts:id,purchase_order_id,grn_number,status',
         'contracts:id,purchase_request_id,contract_number,status,total_value,payment_method',
@@ -955,6 +955,8 @@ class PurchaseRequestController extends Controller
             ])->values(),
             'supplier_invoices' => $purchaseRequest->supplierInvoices->map(fn ($invoice) => [
                 'id' => $invoice->id,
+                'purchase_order_id' => $invoice->purchase_order_id,
+                'contract_id' => $invoice->contract_id,
                 'invoice_number' => $invoice->invoice_number,
                 'status' => $invoice->status,
                 'match_status' => $invoice->match_status,
