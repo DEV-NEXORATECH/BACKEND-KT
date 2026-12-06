@@ -378,6 +378,60 @@ class AdvancedProcurementController extends Controller
         return response()->json(['success' => true, 'message' => 'CBA berhasil dibuat.', 'data' => $this->formatCba($cba)], Response::HTTP_CREATED);
     }
 
+    public function updatePanelistAssignments(Request $request, ComparativeBidAnalysis $cba): JsonResponse
+    {
+        $cba->loadMissing('rfq.purchaseRequest');
+        $policy = $this->procurementThreshold((float) $cba->rfq?->purchaseRequest?->total_amount);
+        $minimumPanelists = max(1, (int) ($policy['tender_committee_size'] ?? 0));
+
+        $data = $request->validate([
+            'panelist_count' => ['required', 'integer', 'min:1', 'max:5'],
+            'panelist_1_name' => ['nullable', 'string', 'max:120'],
+            'panelist_2_name' => ['nullable', 'string', 'max:120'],
+            'panelist_3_name' => ['nullable', 'string', 'max:120'],
+            'panelist_4_name' => ['nullable', 'string', 'max:120'],
+            'panelist_5_name' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $panelistCount = (int) $data['panelist_count'];
+        if ($panelistCount < $minimumPanelists) {
+            throw ValidationException::withMessages([
+                'panelist_count' => "Threshold procurement ini membutuhkan minimal {$minimumPanelists} panelis.",
+            ]);
+        }
+
+        $panelistNames = [];
+        for ($index = 1; $index <= $panelistCount; $index++) {
+            $name = trim((string) ($data["panelist_{$index}_name"] ?? ''));
+            if ($name === '') {
+                throw ValidationException::withMessages([
+                    "panelist_{$index}_name" => 'Semua panelis yang ditampilkan wajib dipilih.',
+                ]);
+            }
+            $panelistNames[] = $name;
+        }
+
+        if (count($panelistNames) !== count(array_unique($panelistNames))) {
+            throw ValidationException::withMessages(['panelist_1_name' => 'Panelis tidak boleh sama.']);
+        }
+
+        $assignments = [];
+        for ($index = 1; $index <= 5; $index++) {
+            $assignments["panelist_{$index}_name"] = $index <= $panelistCount
+                ? $panelistNames[$index - 1]
+                : null;
+            $assignments["panelist_{$index}_position"] = null;
+        }
+
+        $cba->update($assignments);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Assignment panelis berhasil diperbarui.',
+            'data' => $this->formatCba($cba->fresh(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation'])),
+        ]);
+    }
+
     public function savePanelistScores(Request $request, ComparativeBidAnalysis $cba): JsonResponse
     {
         if ($cba->status !== 'draft') {
