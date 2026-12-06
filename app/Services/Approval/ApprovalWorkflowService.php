@@ -90,7 +90,9 @@ class ApprovalWorkflowService
     public function requiresApproval(string $module, Model $entity, float $amount, ?User $viewer = null): bool
     {
         $currentUser = $viewer ?? (function_exists('request') ? request()->user() : null);
-        if ($currentUser instanceof User && $this->isSuperAdmin($currentUser)) {
+        if ($currentUser instanceof User
+            && $this->isSuperAdmin($currentUser)
+            && $module !== 'cba') {
             return false;
         }
 
@@ -761,7 +763,12 @@ class ApprovalWorkflowService
             }
             if ($matrix->fiscal_year_id && (int)$matrix->fiscal_year_id !== (int)$entity->getAttribute('fiscal_year_id')) return false;
         }
-        if ($this->isSuperAdmin($user)) return true;
+        // CBA approval must follow its configured committee/approval matrix;
+        // Super Admin may inspect it but must not bypass the designated approver.
+        if ($this->isSuperAdmin($user)
+            && ! ($entity instanceof \App\Models\Procurement\ComparativeBidAnalysis)) {
+            return true;
+        }
         if (!app(ApprovalIdentityResolver::class)->matches($action, $user)) return false;
         // An explicit workflow person is authoritative; role titles/names do not
         // override that assignment. The action snapshot, not a mutable matrix,
