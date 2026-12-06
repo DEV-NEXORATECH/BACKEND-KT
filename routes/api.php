@@ -333,8 +333,11 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('ap/invoices/import', [AccountsPayableController::class, 'importInvoices'])->middleware('permission:ap.post');
         Route::put('ap/invoices/{supplierInvoice}', [AccountsPayableController::class, 'updateInvoice'])->middleware('permission:ap.post');
         Route::post('ap/invoices/{supplierInvoice}/submit', [AccountsPayableController::class, 'submitInvoice'])->middleware('permission:ap.post');
-        Route::post('ap/invoices/{supplierInvoice}/reject', [AccountsPayableController::class, 'rejectInvoice'])->middleware('permission:ap.post');
-        Route::post('ap/invoices/{supplierInvoice}/post', [AccountsPayableController::class, 'postInvoice'])->middleware('permission:ap.post');
+        // Workflow-assigned approvers may approve/reject their active AP stage
+        // even when their role does not carry the broad ap.post permission.
+        // Controller enforces ap.post when no active AP approval stage applies.
+        Route::post('ap/invoices/{supplierInvoice}/reject', [AccountsPayableController::class, 'rejectInvoice']);
+        Route::post('ap/invoices/{supplierInvoice}/post', [AccountsPayableController::class, 'postInvoice']);
         Route::post('ap/invoices/{supplierInvoice}/payments', [AccountsPayableController::class, 'payInvoice'])->middleware('permission:ap.pay');
         Route::get('ar/customers', [AccountsReceivableController::class, 'customers'])->middleware('permission:ar.view');
         Route::post('ar/customers', [AccountsReceivableController::class, 'storeCustomer'])->middleware('permission:ar.create');

@@ -544,4 +544,92 @@ class ProcurementThresholdPolicyTest extends TestCase
         $this->postJson("/api/v1/procurement/waivers/{$waiverId}/reject", ['notes' => 'Perlu tender biasa'])->assertOk();
         $this->assertNull(\App\Models\Procurement\PurchaseRequest::find($prId)->procurement_route);
     }
+
+    public function test_assigned_ap_approver_without_ap_post_can_view_and_approve_invoice(): void
+    {
+        $ctx = $this->seedProcurementActor();
+        Sanctum::actingAs($ctx['approver']);
+
+        // Create a dedicated AP approver who does NOT have ap.post/ap.pay and is NOT assigned to the project
+        $limitedRole = Role::firstOrCreate(['slug' => 'ap-matrix-approver'], ['name' => 'AP Matrix Approver']);
+        $limitedPermIds = Permission::whereIn('slug', ['procurement.pr.view', 'procurement.invoice.view'])->pluck('id')->all();
+        $limitedRole->permissions()->sync($limitedPermIds);
+        $assignedApprover = User::factory()->create(['name' => 'Riki Approver', 'role_id' => $limitedRole->id]);
+        $outsider = User::factory()->create(['name' => 'Outsider User', 'role_id' => $limitedRole->id]);
+
+        \App\Models\Master\ApprovalMatrix::create([
+            'module' => 'ap',
+            'level' => 1,
+            'min_amount' => 0,
+            'max_amount' => 100000000,
+            'role_id' => $limitedRole->id,
+            'user_id' => $assignedApprover->id,
+            'approver_title' => 'Finance Approver',
+            'is_active' => true,
+        ]);
+
+        // Create a matched SupplierInvoice via contract completion
+        $contractId = $this->postJson('/api/v1/procurement/contracts', [
+            'contract_type' => 'procurement',
+            'title' => 'Pengadaan AP Matrix Test',
+            'vendor_id' => $ctx['vendors'][0]->id,
+            'vendor_name' => $ctx['vendors'][0]->name,
+            'project_id' => $ctx['project']->id,
+            'project_name' => $ctx['project']->name,
+            'start_date' => '2026-06-10',
+            'end_date' => '2026-06-30',
+            'total_value' => 7000000,
+            'payment_method' => 'ebt',
+        ])->assertCreated()->json('data.id');
+        $this->postJson("/api/v1/procurement/contracts/{$contractId}/activate")->assertOk();
+        $this->postJson("/api/v1/procurement/contracts/{$contractId}/goods-receipts", [
+            'receipt_date' => '2026-06-12',
+            'acceptable_for_payment' => true,
+            'lines' => [[
+                'item_description' => 'Item AP Test',
+                'unit' => 'Unit',
+                'received_quantity' => 1,
+                'unit_price' => 7000000,
+            ]],
+        ])->assertCreated();
+        $invoiceId = $this->postJson("/api/v1/procurement/contracts/{$contractId}/completed")
+            ->assertOk()
+            ->json('ap_invoice_id');
+        $this->postJson("/api/v1/procurement/supplier-invoices/{$invoiceId}/three-way-match")->assertOk();
+        $this->postJson("/api/v1/finance/ap/invoices/{$invoiceId}/submit")->assertOk();
+
+        // Ensure liability COA exists for final posting
+        ChartOfAccount::firstOrCreate(
+            ['code' => '21100'],
+            ['name' => 'Accounts Payable', 'account_type' => 'liability', 'normal_balance' => 'credit', 'is_header' => false, 'is_active' => true]
+        );
+
+        // Outsider without ap.post and NOT assigned must see 0 and get 403
+        Sanctum::actingAs($outsider);
+        $this->getJson('/api/v1/approval-center/pending?module=ap')->assertOk()->assertJsonCount(0, 'data');
+        $this->getJson('/api/v1/procurement/supplier-invoices')->assertOk()->assertJsonCount(0, 'data');
+        $this->postJson('/api/v1/approval-center/batch-action', [
+            'action' => 'approve',
+            'items' => [['module' => 'ap', 'id' => $invoiceId]],
+        ])->assertForbidden();
+
+        // Assigned approver without ap.post MUST see it in both Approval Center and Supplier Invoices, and approve cleanly
+        Sanctum::actingAs($assignedApprover);
+        $this->getJson('/api/v1/approval-center/pending?module=ap')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $invoiceId);
+        $this->getJson('/api/v1/procurement/supplier-invoices')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $invoiceId)
+            ->assertJsonPath('data.0.approval_progress.can_approve', true);
+        $this->postJson('/api/v1/approval-center/batch-action', [
+            'action' => 'approve',
+            'notes' => 'Approved by assigned AP approver',
+            'items' => [['module' => 'ap', 'id' => $invoiceId]],
+        ])->assertOk()
+            ->assertJsonPath('processed_count', 1)
+            ->assertJsonPath('errors', []);
+    }
 }

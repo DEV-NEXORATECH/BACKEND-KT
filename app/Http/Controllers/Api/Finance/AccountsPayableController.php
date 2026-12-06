@@ -138,6 +138,10 @@ class AccountsPayableController extends Controller
 
     public function rejectInvoice(Request $request, SupplierInvoice $supplierInvoice, ApprovalWorkflowService $workflow): JsonResponse
     {
+        $canApprove = (bool) ($workflow->progressFor('ap', $supplierInvoice, $request->user())['can_approve'] ?? false);
+        if (! $canApprove && ! $request->user()->hasPermission('ap.post')) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk menolak invoice AP ini.');
+        }
         $data = $request->validate(['notes' => ['required', 'string', 'max:1000']]);
         if (in_array($supplierInvoice->status, ['posted', 'paid', 'cancelled'], true)) {
             throw ValidationException::withMessages(['status' => 'Invoice tidak dapat direject dari status saat ini.']);
@@ -160,6 +164,9 @@ class AccountsPayableController extends Controller
         }
 
         $approval = $workflow->approve('ap', $supplierInvoice, $request->user(), $request->input('notes'));
+        if (! $approval['managed'] && ! $request->user()->hasPermission('ap.post')) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki permission ap.post untuk memposting invoice ini.');
+        }
         if (! $approval['managed'] && $workflow->requiresApproval('ap', $supplierInvoice, (float) $supplierInvoice->total_amount)) {
             throw ValidationException::withMessages(['approval' => 'The invoice must be submitted to the AP Approval Matrix before posting.']);
         }

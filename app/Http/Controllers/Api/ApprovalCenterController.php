@@ -151,9 +151,99 @@ class ApprovalCenterController extends Controller
         $moduleFilter = $request->query('module');
         $items = collect();
 
+        $moduleMap = [
+            'expense' => 'expense',
+            'pr' => 'procurement',
+            'po' => 'po',
+            'cba' => 'cba',
+            'scn' => 'scn',
+            'waiver' => 'waiver',
+            'journal' => 'journal',
+            'ap' => 'ap',
+            'ar' => 'ar',
+            'timesheet' => 'timesheet',
+            'asset' => 'asset',
+            'asset_disposal' => 'asset_disposal',
+            'tax_transaction' => 'tax_transaction',
+            'bank_reconciliation' => 'bank_reconciliation',
+            'settlement' => 'settlement',
+            'period_closing' => 'period_closing',
+            'budget_reallocation' => 'budget_reallocation',
+            'payment' => 'payment',
+        ];
+        $typeMap = [
+            'expense' => ExpenseRequest::class,
+            'pr' => PurchaseRequest::class,
+            'po' => PurchaseOrder::class,
+            'cba' => ComparativeBidAnalysis::class,
+            'scn' => SupplierContractNotification::class,
+            'waiver' => ProcurementWaiver::class,
+            'journal' => Journal::class,
+            'ap' => SupplierInvoice::class,
+            'ar' => CustomerInvoice::class,
+            'timesheet' => TimesheetEntry::class,
+            'asset' => FixedAsset::class,
+            'asset_disposal' => FixedAsset::class,
+            'tax_transaction' => TaxTransaction::class,
+            'bank_reconciliation' => BankTransaction::class,
+            'settlement' => ExpenseRequest::class,
+            'period_closing' => AccountingPeriod::class,
+            'budget_reallocation' => BudgetReallocation::class,
+            'payment' => ExpenseRequest::class,
+        ];
+        $modulePermissions = [
+            'expense' => ['expense.approve', 'expenses.approve', 'expenses-approvals.view'],
+            'pr' => ['procurement.pr.approve'],
+            'po' => ['procurement.po.approve'],
+            'cba' => ['procurement.cba.approve'],
+            'scn' => ['procurement.pr.approve'],
+            'waiver' => ['procurement.pr.approve'],
+            'journal' => ['accounting.journal.review', 'accounting.journal.post'],
+            'ap' => ['ap.post', 'ap.pay'],
+            'ar' => ['ar.post', 'ar.receive'],
+            'timesheet' => ['timesheet.approve'],
+            'asset' => ['asset.capitalize'],
+            'asset_disposal' => ['asset.dispose'],
+            'tax_transaction' => ['tax.manage', 'tax.approve'],
+            'bank_reconciliation' => ['banking.view', 'banking.reconcile'],
+            'settlement' => ['expense.submit', 'expense.approve'],
+            'period_closing' => ['settings.manage', 'accounting.period.close'],
+            'budget_reallocation' => ['budget.approve'],
+            'payment' => ['ap.pay', 'expense.pay', 'expense.approve'],
+        ];
+        $hasModulePermission = fn (string $module): bool => $user->hasAnyPermission($modulePermissions[$module] ?? []);
+
+        $employeeId = $user->employee()->value('id');
+        $activeRuns = ApprovalWorkflowRun::query()
+            ->where('status', 'in_progress')
+            ->get()
+            ->keyBy(fn ($run) => "{$run->module}:{$run->approvable_type}:{$run->approvable_id}");
+        $approvalService = app(\App\Services\Approval\ApprovalWorkflowService::class);
+        $allowedRuns = ApprovalWorkflowAction::query()->select('approval_workflow_actions.*')
+            ->join('approval_workflow_runs', 'approval_workflow_runs.id', '=', 'approval_workflow_actions.approval_workflow_run_id')
+            ->where('approval_workflow_runs.status', 'in_progress')
+            ->where('approval_workflow_actions.status', 'pending')
+            ->whereColumn('approval_workflow_actions.level', 'approval_workflow_runs.current_level')
+            ->where(fn ($query) => $query->where('approval_workflow_actions.user_id', $user->id)->orWhere('approval_workflow_actions.role_id', $user->role_id)->orWhere('approval_workflow_actions.employee_id', $employeeId))
+            ->with(['approvalMatrix', 'run:id,module,approvable_type,approvable_id,status,current_level'])
+            ->get()
+            ->filter(function ($action) use ($approvalService, $user) {
+                $approvableClass = $action->run?->approvable_type;
+                $approvable = ($approvableClass && class_exists($approvableClass))
+                    ? $approvableClass::withoutGlobalScope('fiscal_year_context')->find($action->run->approvable_id)
+                    : $action->run?->approvable;
+                return $approvalService->userCanApproveAction($action, $user, $approvable);
+            })
+            ->mapWithKeys(fn ($action) => ["{$action->run->module}:{$action->run->approvable_type}:{$action->run->approvable_id}" => true]);
+        $assignedModules = $allowedRuns->keys()
+            ->map(fn (string $key) => explode(':', $key, 2)[0])
+            ->flip();
+        $canQueryModule = fn (string $module): bool => $hasModulePermission($module)
+            || $assignedModules->has($moduleMap[$module] ?? $module);
+
         // 1. Expense Requests
         if (! $moduleFilter || $moduleFilter === 'expense') {
-            if ($user->hasAnyPermission(['expense.approve', 'expenses.approve', 'expenses-approvals.view'])) {
+            if ($canQueryModule('expense')) {
                 $expenses = ExpenseRequest::with(['requester', 'project', 'department'])
                     // Finance Verification owns the submitted queue. The
                     // Approval Center only receives expenses after Finance
@@ -216,7 +306,7 @@ class ApprovalCenterController extends Controller
 
         // 3. Purchase Orders
         if (! $moduleFilter || $moduleFilter === 'po') {
-            if ($user->hasAnyPermission(['procurement.po.approve'])) {
+            if ($canQueryModule('po')) {
                 $pos = PurchaseOrder::with(['vendor', 'project'])
                     ->whereIn('status', ['draft', 'submitted'])
                     ->latest('id')
@@ -242,7 +332,7 @@ class ApprovalCenterController extends Controller
 
         // 4. CBA (Comparative Bid Analysis)
         if (! $moduleFilter || $moduleFilter === 'cba') {
-            if ($user->hasAnyPermission(['procurement.cba.approve'])) {
+            if ($canQueryModule('cba')) {
                 $cbas = ComparativeBidAnalysis::with(['rfq', 'selectedVendor', 'selectedQuotation'])
                     ->where('status', 'draft')
                     ->whereNotNull('selected_quotation_id')
@@ -269,7 +359,7 @@ class ApprovalCenterController extends Controller
 
         // 5. Supplier Contract Notification (SCN)
         if (! $moduleFilter || $moduleFilter === 'scn') {
-            if ($user->hasAnyPermission(['procurement.pr.approve'])) {
+            if ($canQueryModule('scn')) {
                 $scns = SupplierContractNotification::with(['vendor', 'purchaseOrder.lines', 'contract'])
                     ->whereIn('status', ['draft', 'submitted'])
                     ->latest('id')
@@ -295,7 +385,7 @@ class ApprovalCenterController extends Controller
 
         // 6. Journal Entries
         if (! $moduleFilter || $moduleFilter === 'journal') {
-            if ($user->hasAnyPermission(['accounting.journal.review', 'accounting.journal.post'])) {
+            if ($canQueryModule('journal')) {
                 $journals = Journal::withoutGlobalScope('fiscal_year_context')
                     ->whereIn('status', ['submitted', 'reviewed'])
                     ->latest('id')
@@ -321,7 +411,7 @@ class ApprovalCenterController extends Controller
 
         // 7. Accounts Payable (AP) Supplier Invoices
         if (! $moduleFilter || $moduleFilter === 'ap') {
-            if ($user->hasAnyPermission(['ap.post', 'ap.pay'])) {
+            if ($canQueryModule('ap')) {
                 $invoices = SupplierInvoice::with(['vendor'])
                     // Draft/unmatched invoices must go through 3-way match and
                     // submit first; listing them here makes Approve fail later.
@@ -358,7 +448,7 @@ class ApprovalCenterController extends Controller
 
         // 8. Accounts Receivable (AR) Customer Invoices
         if (! $moduleFilter || $moduleFilter === 'ar') {
-            if ($user->hasAnyPermission(['ar.post', 'ar.receive'])) {
+            if ($canQueryModule('ar')) {
                 $arInvoices = CustomerInvoice::with(['customer'])
                     ->where('status', 'draft')
                     ->latest('id')
@@ -384,7 +474,7 @@ class ApprovalCenterController extends Controller
 
         // 9. Timesheets
         if (! $moduleFilter || $moduleFilter === 'timesheet') {
-            if ($user->hasAnyPermission(['timesheet.approve'])) {
+            if ($canQueryModule('timesheet')) {
                 $canViewAllTimesheets = $user->hasPermission('timesheet.view_all');
                 $canViewTeamTimesheets = $user->hasPermission('timesheet.team.view');
                 $tsQuery = TimesheetEntry::with(['employee', 'project'])->where('worker_type', 'internal')->where('status', 'submitted');
@@ -421,7 +511,7 @@ class ApprovalCenterController extends Controller
 
         // 9b. Tax transactions awaiting tax filing/report approval
         if (! $moduleFilter || $moduleFilter === 'tax_transaction') {
-            if ($user->hasAnyPermission(['tax.manage', 'tax.approve'])) {
+            if ($canQueryModule('tax_transaction')) {
                 $taxIds = ApprovalWorkflowRun::where('module', 'tax_transaction')->where('status', 'in_progress')->pluck('approvable_id');
                 $taxes = TaxTransaction::where('status', 'draft')->whereIn('id', $taxIds)->latest('id')->get()->map(fn (TaxTransaction $tax) => [
                     'id' => $tax->id, 'module' => 'tax_transaction', 'module_label' => 'Transaksi Pajak',
@@ -435,7 +525,7 @@ class ApprovalCenterController extends Controller
 
         // 9c. Bank reconciliation requests that already have an approval run
         if (! $moduleFilter || $moduleFilter === 'bank_reconciliation') {
-            if ($user->hasAnyPermission(['banking.view', 'banking.reconcile'])) {
+            if ($canQueryModule('bank_reconciliation')) {
                 $ids = ApprovalWorkflowRun::where('module', 'bank_reconciliation')->where('status', 'in_progress')->pluck('approvable_id');
                 $bankRows = BankTransaction::with('bankAccount')->whereIn('id', $ids)->latest('id')->get()->map(fn (BankTransaction $bank) => [
                     'id' => $bank->id, 'module' => 'bank_reconciliation', 'module_label' => 'Rekonsiliasi Bank',
@@ -449,7 +539,7 @@ class ApprovalCenterController extends Controller
 
         // 9d. Cash advance settlements
         if (! $moduleFilter || $moduleFilter === 'settlement') {
-            if ($user->hasAnyPermission(['expense.submit', 'expense.approve'])) {
+            if ($canQueryModule('settlement')) {
                 $settlements = ExpenseRequest::where('expense_type', 'cash_advance')->whereIn('status', ['posted', 'paid'])->whereIn('id', ApprovalWorkflowRun::where('module', 'settlement')->where('status', 'in_progress')->pluck('approvable_id'))->latest('id')->get()->map(fn (ExpenseRequest $exp) => [
                     'id' => $exp->id, 'module' => 'settlement', 'module_label' => 'Settlement Cash Advance',
                     'reference_number' => $exp->request_number ?? 'SET-'.$exp->id, 'request_date' => $exp->created_at?->toDateString(),
@@ -462,7 +552,7 @@ class ApprovalCenterController extends Controller
 
         // 9e. Period closing and budget reallocations
         if (! $moduleFilter || $moduleFilter === 'period_closing') {
-            if ($user->hasAnyPermission(['settings.manage', 'accounting.period.close'])) {
+            if ($canQueryModule('period_closing')) {
                 $ids = ApprovalWorkflowRun::where('module', 'period_closing')->where('status', 'in_progress')->pluck('approvable_id');
                 $periods = AccountingPeriod::whereIn('id', $ids)->latest('id')->get()->map(fn (AccountingPeriod $period) => [
                     'id' => $period->id, 'module' => 'period_closing', 'module_label' => 'Penutupan Periode', 'reference_number' => $period->name ?? 'PERIOD-'.$period->id,
@@ -474,7 +564,7 @@ class ApprovalCenterController extends Controller
 
         // 9f. Payments (AP and expense) use the same approval module.
         if (! $moduleFilter || $moduleFilter === 'payment') {
-            if ($user->hasAnyPermission(['ap.pay', 'expense.pay', 'expense.approve'])) {
+            if ($canQueryModule('payment')) {
                 $paymentRunIds = ApprovalWorkflowRun::where('module', 'payment')->where('status', 'in_progress')->get(['approvable_type', 'approvable_id']);
                 $apIds = $paymentRunIds->where('approvable_type', SupplierInvoice::class)->pluck('approvable_id');
                 $expenseIds = $paymentRunIds->where('approvable_type', ExpenseRequest::class)->pluck('approvable_id');
@@ -490,7 +580,7 @@ class ApprovalCenterController extends Controller
             }
         }
         if (! $moduleFilter || $moduleFilter === 'budget_reallocation') {
-            if ($user->hasAnyPermission(['budget.approve'])) {
+            if ($canQueryModule('budget_reallocation')) {
                 $rows = BudgetReallocation::where('status', 'submitted')->latest('id')->get()->map(fn (BudgetReallocation $row) => [
                     'id' => $row->id, 'module' => 'budget_reallocation', 'module_label' => 'Realokasi Anggaran', 'reference_number' => $row->reference ?? 'BR-'.$row->id,
                     'request_date' => $row->submitted_at?->toDateString() ?? $row->created_at?->toDateString(), 'title_summary' => $row->reason, 'amount' => (float) $row->amount, 'currency' => 'IDR', 'requester_name' => 'Budget Staff', 'department_name' => null, 'project_name' => null, 'status' => $row->status, 'created_at' => $row->created_at?->toISOString(),
@@ -501,7 +591,7 @@ class ApprovalCenterController extends Controller
 
         // Procurement waivers use the same sequential approval chain as PRs.
         if (! $moduleFilter || $moduleFilter === 'waiver') {
-            if ($user->hasAnyPermission(['procurement.pr.approve'])) {
+            if ($canQueryModule('waiver')) {
                 $waivers = ProcurementWaiver::with(['project', 'vendor'])
                     ->whereIn('status', ['pending', 'submitted'])
                     ->latest('id')->get()
@@ -526,7 +616,7 @@ class ApprovalCenterController extends Controller
 
         // 10. Fixed Assets
         if (! $moduleFilter || $moduleFilter === 'asset') {
-            if ($user->hasAnyPermission(['asset.capitalize'])) {
+            if ($canQueryModule('asset')) {
                 $assets = FixedAsset::with(['category', 'project'])
                     ->where('status', 'draft')
                     ->latest('id')
@@ -552,7 +642,7 @@ class ApprovalCenterController extends Controller
 
         // 11. Fixed asset disposals
         if (! $moduleFilter || $moduleFilter === 'asset_disposal') {
-            if ($user->hasAnyPermission(['asset.dispose'])) {
+            if ($canQueryModule('asset_disposal')) {
                 $disposalIds = ApprovalWorkflowRun::where('module', 'asset_disposal')->where('status', 'in_progress')->pluck('approvable_id');
                 $disposals = FixedAsset::with(['category', 'project'])
                     ->whereIn('status', ['active', 'transferred'])
@@ -581,39 +671,21 @@ class ApprovalCenterController extends Controller
 
         // A document with a configured workflow is visible only to the
         // approver assigned to its current pending level. Legacy documents
-        // without a workflow remain visible through the existing permission
-        // rules so historical processes are not hidden.
-        $moduleMap = ['expense' => 'expense', 'pr' => 'procurement', 'po' => 'po', 'cba' => 'cba', 'scn' => 'scn', 'journal' => 'journal', 'ap' => 'ap', 'ar' => 'ar', 'timesheet' => 'timesheet', 'asset' => 'asset', 'asset_disposal' => 'asset_disposal', 'tax_transaction' => 'tax_transaction', 'bank_reconciliation' => 'bank_reconciliation', 'settlement' => 'settlement', 'period_closing' => 'period_closing', 'budget_reallocation' => 'budget_reallocation', 'payment' => 'payment'];
-        $typeMap = ['expense' => ExpenseRequest::class, 'pr' => PurchaseRequest::class, 'po' => PurchaseOrder::class, 'cba' => ComparativeBidAnalysis::class, 'scn' => SupplierContractNotification::class, 'journal' => Journal::class, 'ap' => SupplierInvoice::class, 'ar' => CustomerInvoice::class, 'timesheet' => TimesheetEntry::class, 'asset' => FixedAsset::class, 'asset_disposal' => FixedAsset::class, 'tax_transaction' => TaxTransaction::class, 'bank_reconciliation' => BankTransaction::class, 'settlement' => ExpenseRequest::class, 'period_closing' => AccountingPeriod::class, 'budget_reallocation' => BudgetReallocation::class, 'payment' => ExpenseRequest::class];
-        $employeeId = $user->employee()->value('id');
-        $activeRuns = ApprovalWorkflowRun::query()->where('status', 'in_progress')->get()->keyBy(fn ($run) => "{$run->module}:{$run->approvable_type}:{$run->approvable_id}");
-        $approvalService = app(\App\Services\Approval\ApprovalWorkflowService::class);
-        $allowedRuns = ApprovalWorkflowAction::query()->select('approval_workflow_actions.*')
-            ->join('approval_workflow_runs', 'approval_workflow_runs.id', '=', 'approval_workflow_actions.approval_workflow_run_id')
-            ->where('approval_workflow_runs.status', 'in_progress')
-            ->where('approval_workflow_actions.status', 'pending')
-            ->whereColumn('approval_workflow_actions.level', 'approval_workflow_runs.current_level')
-            ->where(fn ($query) => $query->where('approval_workflow_actions.user_id', $user->id)->orWhere('approval_workflow_actions.role_id', $user->role_id)->orWhere('approval_workflow_actions.employee_id', $employeeId))
-            ->with(['approvalMatrix', 'run:id,module,approvable_type,approvable_id,status,current_level'])
-            ->get()
-            ->filter(function ($action) use ($approvalService, $user) {
-                $approvable = $action->run?->approvable_type === Journal::class
-                    ? Journal::withoutGlobalScope('fiscal_year_context')->find($action->run->approvable_id)
-                    : $action->run?->approvable;
-                return $approvalService->userCanApproveAction($action, $user, $approvable);
-            })
-            ->mapWithKeys(fn ($action) => ["{$action->run->module}:{$action->run->approvable_type}:{$action->run->approvable_id}" => true]);
-
-        $sortedItems = $items->filter(function (array $item) use ($moduleMap, $typeMap, $activeRuns, $allowedRuns, $isSuperAdmin) {
+        // without a workflow remain visible only when the user carries the
+        // module permission so historical processes are not hidden or leaked.
+        $sortedItems = $items->filter(function (array $item) use ($moduleMap, $typeMap, $activeRuns, $allowedRuns, $isSuperAdmin, $hasModulePermission) {
             if (! isset($moduleMap[$item['module']])) return true;
             if ($isSuperAdmin) return true;
             $type = $item['entity_type'] ?? $typeMap[$item['module']];
             $key = "{$moduleMap[$item['module']]}:{$type}:{$item['id']}";
-            return ! isset($activeRuns[$key]) || isset($allowedRuns[$key]);
-        })->map(function (array $item) use ($moduleMap, $typeMap, $user, $isSuperAdmin) {
+            if (isset($activeRuns[$key])) {
+                return isset($allowedRuns[$key]);
+            }
+            return $hasModulePermission($item['module']);
+        })->map(function (array $item) use ($moduleMap, $typeMap, $user) {
             if (! isset($moduleMap[$item['module']])) return $item;
             $type = $item['entity_type'] ?? $typeMap[$item['module']];
-            $entity = ($type === Journal::class ? $type::withoutGlobalScope('fiscal_year_context') : $type::query())->find($item['id']);
+            $entity = $type::withoutGlobalScope('fiscal_year_context')->find($item['id']);
             if ($entity) {
                 $item['approval_progress'] = app(\App\Services\Approval\ApprovalWorkflowService::class)
                     ->progressFor($moduleMap[$item['module']], $entity, $user);
@@ -690,20 +762,15 @@ class ApprovalCenterController extends Controller
         // path, so enforce each action permission before processing anything.
         foreach ($validated['items'] as $item) {
             if ($item['module'] === 'payment') {
-                if (! $request->user()->hasAnyPermission(['ap.pay', 'expense.pay'])) abort(403, 'Tidak memiliki permission pembayaran.');
+                if (! $request->user()->hasAnyPermission(['ap.pay', 'expense.pay'])
+                    && ! $this->canApproveAsAssignedWorkflowApprover('payment', (int) $item['id'], $request->user())) {
+                    abort(403, 'Tidak memiliki permission pembayaran.');
+                }
                 continue;
             }
             $permission = $this->approvalPermission($item['module']);
-            if (! $request->user()->hasPermission($permission)) {
-                if ($item['module'] === 'pr') {
-                    $pr = PurchaseRequest::find($item['id']);
-                    $canApproveAsAssignedApprover = $pr
-                        && app(\App\Services\Approval\ApprovalWorkflowService::class)
-                            ->progressFor('procurement', $pr, $request->user())['can_approve'];
-                    if ($canApproveAsAssignedApprover) {
-                        continue;
-                    }
-                }
+            if (! $request->user()->hasPermission($permission)
+                && ! $this->canApproveAsAssignedWorkflowApprover($item['module'], (int) $item['id'], $request->user())) {
                 abort(403, "Tidak memiliki permission {$permission} untuk approval {$item['module']}.");
             }
         }
@@ -963,6 +1030,46 @@ class ApprovalCenterController extends Controller
             'processed_count' => $processedCount,
             'errors' => $errors,
         ]);
+    }
+
+    private function canApproveAsAssignedWorkflowApprover(string $module, int $id, \App\Models\User $user): bool
+    {
+        $workflowModule = $module === 'pr' ? 'procurement' : $module;
+        $workflow = app(\App\Services\Approval\ApprovalWorkflowService::class);
+        if ($module === 'payment') {
+            foreach ([SupplierInvoice::class, ExpenseRequest::class] as $modelClass) {
+                $entity = $modelClass::withoutGlobalScope('fiscal_year_context')->find($id);
+                if ($entity && ($workflow->progressFor('payment', $entity, $user)['can_approve'] ?? false)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        $types = [
+            'expense' => ExpenseRequest::class,
+            'pr' => PurchaseRequest::class,
+            'po' => PurchaseOrder::class,
+            'cba' => ComparativeBidAnalysis::class,
+            'scn' => SupplierContractNotification::class,
+            'waiver' => ProcurementWaiver::class,
+            'journal' => Journal::class,
+            'ap' => SupplierInvoice::class,
+            'ar' => CustomerInvoice::class,
+            'timesheet' => TimesheetEntry::class,
+            'asset' => FixedAsset::class,
+            'asset_disposal' => FixedAsset::class,
+            'tax_transaction' => TaxTransaction::class,
+            'bank_reconciliation' => BankTransaction::class,
+            'settlement' => ExpenseRequest::class,
+            'period_closing' => AccountingPeriod::class,
+            'budget_reallocation' => BudgetReallocation::class,
+        ];
+        $modelClass = $types[$module] ?? null;
+        if (! $modelClass) {
+            return false;
+        }
+        $entity = $modelClass::withoutGlobalScope('fiscal_year_context')->find($id);
+        return $entity !== null && (bool) ($workflow->progressFor($workflowModule, $entity, $user)['can_approve'] ?? false);
     }
 
     private function approvalPermission(string $module): string

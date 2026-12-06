@@ -19,6 +19,7 @@ use App\Models\Master\ChartOfAccount;
 use App\Models\Master\Project;
 use App\Models\Procurement\PoAmendment;
 use App\Models\Procurement\VendorEvaluation;
+use App\Models\ApprovalWorkflowAction;
 use App\Models\ApprovalWorkflowRun;
 use App\Models\Master\Vendor;
 use App\Services\Procurement\ProcurementPolicyService;
@@ -250,12 +251,16 @@ class ProcurementFulfillmentController extends Controller
         ]);
         if (! app(DataScopeService::class)->canAccessAll($request->user())) {
             $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
-            $query->where(function ($inner) use ($request, $projectIds) {
+            $assignedInvoiceIds = $this->assignedApInvoiceIds($request->user());
+            $query->where(function ($inner) use ($request, $projectIds, $assignedInvoiceIds) {
                 $inner->where('created_by', $request->user()->id);
                 if ($projectIds !== []) {
                     $inner->orWhereHas('purchaseOrder.purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
                         ->orWhereHas('purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
                         ->orWhereHas('contract', fn ($q) => $q->whereIn('project_id', $projectIds));
+                }
+                if ($assignedInvoiceIds !== []) {
+                    $inner->orWhereIn('id', $assignedInvoiceIds);
                 }
             });
         }
@@ -1613,10 +1618,41 @@ class ProcurementFulfillmentController extends Controller
         }
     }
 
+    private function assignedApInvoiceIds(\App\Models\User $user): array
+    {
+        $employeeId = $user->employee()->value('id');
+        $approvalService = app(ApprovalWorkflowService::class);
+
+        return ApprovalWorkflowAction::query()
+            ->select('approval_workflow_actions.*')
+            ->join('approval_workflow_runs', 'approval_workflow_runs.id', '=', 'approval_workflow_actions.approval_workflow_run_id')
+            ->where('approval_workflow_runs.module', 'ap')
+            ->where('approval_workflow_runs.approvable_type', SupplierInvoice::class)
+            ->where('approval_workflow_runs.status', 'in_progress')
+            ->where('approval_workflow_actions.status', 'pending')
+            ->whereColumn('approval_workflow_actions.level', 'approval_workflow_runs.current_level')
+            ->where(fn ($query) => $query
+                ->where('approval_workflow_actions.user_id', $user->id)
+                ->orWhere('approval_workflow_actions.role_id', $user->role_id)
+                ->when($employeeId, fn ($q) => $q->orWhere('approval_workflow_actions.employee_id', $employeeId)))
+            ->with(['approvalMatrix', 'run:id,module,approvable_type,approvable_id,status,current_level'])
+            ->get()
+            ->filter(function (ApprovalWorkflowAction $action) use ($approvalService, $user) {
+                $invoice = SupplierInvoice::withoutGlobalScope('fiscal_year_context')->find($action->run?->approvable_id);
+                return $invoice !== null && $approvalService->userCanApproveAction($action, $user, $invoice);
+            })
+            ->pluck('run.approvable_id')
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
     private function ensureInvoiceScope(Request $request, SupplierInvoice $supplierInvoice): void
     {
         if (app(DataScopeService::class)->canAccessAll($request->user())) return;
         if ((int) $supplierInvoice->created_by === (int) $request->user()->id) return;
+        if (app(ApprovalWorkflowService::class)->progressFor('ap', $supplierInvoice, $request->user())['can_approve'] ?? false) return;
         $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
         $supplierInvoice->loadMissing(['purchaseOrder.purchaseRequest', 'purchaseRequest', 'contract']);
         $projectId = $supplierInvoice->purchaseOrder?->purchaseRequest?->project_id
