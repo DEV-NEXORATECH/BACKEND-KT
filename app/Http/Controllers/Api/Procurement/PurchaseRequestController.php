@@ -438,13 +438,6 @@ class PurchaseRequestController extends Controller
 
         $purchaseRequest = DB::transaction(function () use ($purchaseRequest) {
             $rfqIds = $purchaseRequest->rfqs()->pluck('id');
-            $vendorQuotations = collect();
-            if ($rfqIds->isNotEmpty()) {
-                $vendorQuotations = VendorQuotation::query()
-                    ->whereIn('rfq_id', $rfqIds)
-                    ->where('status', '!=', 'rejected')
-                    ->get();
-            }
             $cbaQuery = ComparativeBidAnalysis::query()->where(function ($query) use ($purchaseRequest, $rfqIds) {
                 $query->where('purchase_request_id', $purchaseRequest->id);
                 if ($rfqIds->isNotEmpty()) {
@@ -500,8 +493,7 @@ class PurchaseRequestController extends Controller
 
             $purchaseRequest->waivers()
                 ->where('status', '!=', 'cancelled')
-                ->get()
-                ->each(fn (ProcurementWaiver $waiver) => $waiver->update(['status' => 'cancelled']));
+                ->update(['status' => 'cancelled']);
             SupplierContractNotification::query()
                 ->where(function ($query) use ($purchaseRequest, $purchaseOrderIds) {
                     $query->where('purchase_request_id', $purchaseRequest->id);
@@ -510,16 +502,26 @@ class PurchaseRequestController extends Controller
                     }
                 })
                 ->where('status', '!=', 'cancelled')
-                ->get()
-                ->each(fn (SupplierContractNotification $scn) => $scn->update(['status' => 'cancelled']));
-            $supplierInvoices->each(fn (SupplierInvoice $invoice) => $invoice->update(['status' => 'cancelled']));
-            $goodsReceipts->each(fn (GoodsReceipt $receipt) => $receipt->update(['status' => 'cancelled']));
-            $purchaseOrders->each(fn (PurchaseOrder $order) => $order->update(['status' => 'cancelled']));
+                ->update(['status' => 'cancelled']);
+            $supplierInvoiceIds = $supplierInvoices->modelKeys();
+            if ($supplierInvoiceIds) {
+                SupplierInvoice::query()->whereIn('id', $supplierInvoiceIds)->update(['status' => 'cancelled']);
+            }
+            if ($goodsReceiptIds) {
+                GoodsReceipt::query()->whereIn('id', $goodsReceiptIds)->update(['status' => 'cancelled']);
+            }
+            if ($purchaseOrderIds) {
+                PurchaseOrder::query()->whereIn('id', $purchaseOrderIds)->update(['status' => 'cancelled']);
+            }
             $purchaseRequest->rfqs()
                 ->where('status', '!=', 'cancelled')
-                ->get()
-                ->each(fn (Rfq $rfq) => $rfq->update(['status' => 'cancelled']));
-            $vendorQuotations->each(fn (VendorQuotation $quotation) => $quotation->update(['status' => 'rejected']));
+                ->update(['status' => 'cancelled']);
+            if ($rfqIds->isNotEmpty()) {
+                VendorQuotation::query()
+                    ->whereIn('rfq_id', $rfqIds)
+                    ->where('status', '!=', 'rejected')
+                    ->update(['status' => 'rejected']);
+            }
             $cbas->each(function (ComparativeBidAnalysis $cba) {
                 $remarks = trim((string) $cba->remarks);
                 if (! str_contains($remarks, 'PR dibatalkan')) {
