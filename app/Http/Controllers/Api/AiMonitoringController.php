@@ -36,7 +36,7 @@ class AiMonitoringController extends Controller
             $alerts->push($this->alert('approval', 'approval-'.$user->id, 'Tindakan', '#C45B1E',
                 $pendingApprovals->count().' approval menunggu Anda',
                 'Periksa dokumen pada tahap aktif agar proses operasional tidak tertahan.',
-                '/expenses-approvals/approvals', 100));
+                '/approvals', 100));
         }
 
         if ($user->hasPermission('banking.view')) {
