@@ -47,6 +47,21 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $exceptions->render(function (ModelNotFoundException|NotFoundHttpException $e, Request $request) {
             if ($request->is('api/*') || $request->expectsJson()) {
+                $modelException = $e instanceof ModelNotFoundException
+                    ? $e
+                    : ($e->getPrevious() instanceof ModelNotFoundException ? $e->getPrevious() : null);
+
+                if ($modelException) {
+                    Log::warning('Model not found while handling an API request.', [
+                        'method' => $request->method(),
+                        'path' => $request->path(),
+                        'route' => $request->route()?->getName(),
+                        'user_id' => $request->user()?->getAuthIdentifier(),
+                        'model' => $modelException->getModel(),
+                        'ids' => $modelException->getIds(),
+                    ]);
+                }
+
                 return response()->json([
                     'success' => false,
                     'message' => 'Data atau endpoint yang diminta tidak ditemukan.',

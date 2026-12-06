@@ -52,7 +52,8 @@ class BudgetLine extends Model
 
     public function grantAgreement()
     {
-        return $this->belongsTo(\App\Models\Master\GrantAgreement::class, 'grant_agreement_id');
+        return $this->belongsTo(\App\Models\Master\GrantAgreement::class, 'grant_agreement_id')
+            ->withoutGlobalScope('fiscal_year_context');
     }
 
     public function fiscalYear()
@@ -67,7 +68,8 @@ class BudgetLine extends Model
 
     public function activity()
     {
-        return $this->belongsTo(Activity::class, 'activity_id');
+        return $this->belongsTo(Activity::class, 'activity_id')
+            ->withoutGlobalScope('fiscal_year_context');
     }
 
     public function budgetCategory()
@@ -82,7 +84,8 @@ class BudgetLine extends Model
 
     public function glAccount()
     {
-        return $this->belongsTo(\App\Models\Master\ChartOfAccount::class, 'gl_account_id');
+        return $this->belongsTo(\App\Models\Master\ChartOfAccount::class, 'gl_account_id')
+            ->withoutGlobalScope('fiscal_year_context');
     }
 
     public function currency()

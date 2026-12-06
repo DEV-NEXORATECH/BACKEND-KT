@@ -17,6 +17,6 @@ class ExpenseRequestLine extends Model
 
     public function expenseRequest(): BelongsTo { return $this->belongsTo(ExpenseRequest::class); }
     public function expenseCategory(): BelongsTo { return $this->belongsTo(ExpenseCategory::class); }
-    public function budgetLine(): BelongsTo { return $this->belongsTo(BudgetLine::class); }
-    public function glAccount(): BelongsTo { return $this->belongsTo(\App\Models\Master\ChartOfAccount::class, 'gl_account_id'); }
+    public function budgetLine(): BelongsTo { return $this->belongsTo(BudgetLine::class)->withoutGlobalScope('fiscal_year_context'); }
+    public function glAccount(): BelongsTo { return $this->belongsTo(\App\Models\Master\ChartOfAccount::class, 'gl_account_id')->withoutGlobalScope('fiscal_year_context'); }
 }
