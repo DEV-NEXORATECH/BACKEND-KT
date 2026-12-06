@@ -455,7 +455,7 @@ class AdvancedProcurementController extends Controller
         $user = $request->user()->loadMissing('employee');
         $panelistNumber = (int) $data['panelist_number'];
         $assignedName = trim((string) ($cba->{'panelist_'.$panelistNumber.'_name'} ?? ''));
-        $normalizePanelistName = static fn ($name) => strtolower(trim(preg_replace('/\s*\([^)]*\)\s*$/', '', (string) $name)));
+        $normalizePanelistName = static fn ($name) => strtolower(trim(preg_replace('/\s+id\d+$/i', '', preg_replace('/\s*\([^)]*\)\s*$/', '', (string) $name))));
         $currentNames = array_filter([
             trim((string) $user->employee?->name),
             trim((string) $user->name),

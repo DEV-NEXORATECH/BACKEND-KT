@@ -288,7 +288,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('rfqs/{rfq}/cba', [AdvancedProcurementController::class, 'createCba'])->middleware('permission:procurement.cba.create');
         Route::post('purchase-requests/{purchaseRequest}/cba', [AdvancedProcurementController::class, 'createCbaFromPurchaseRequest'])->middleware('permission:procurement.cba.create');
         Route::put('cba/{cba}/panelists', [AdvancedProcurementController::class, 'updatePanelistAssignments'])->middleware('permission:procurement.cba.create');
-        Route::put('cba/{cba}/panelist-scores', [AdvancedProcurementController::class, 'savePanelistScores'])->middleware('permission:procurement.cba.score');
+        Route::put('cba/{cba}/panelist-scores', [AdvancedProcurementController::class, 'savePanelistScores'])->middleware('permission:procurement.cba.view');
         Route::post('cba/{cba}/submit', [AdvancedProcurementController::class, 'submitCba'])->middleware('permission:procurement.cba.approve');
         Route::post('cba/{cba}/approve', [AdvancedProcurementController::class, 'approveCba'])->middleware('permission:procurement.cba.approve');
         Route::post('cba/{cba}/purchase-orders', [AdvancedProcurementController::class, 'createPoFromCba'])->middleware('permission:procurement.po.create');
