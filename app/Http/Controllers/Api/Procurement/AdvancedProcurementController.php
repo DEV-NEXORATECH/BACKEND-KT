@@ -455,12 +455,14 @@ class AdvancedProcurementController extends Controller
         $user = $request->user()->loadMissing('employee');
         $panelistNumber = (int) $data['panelist_number'];
         $assignedName = trim((string) ($cba->{'panelist_'.$panelistNumber.'_name'} ?? ''));
+        $normalizePanelistName = static fn ($name) => strtolower(trim(preg_replace('/\s*\([^)]*\)\s*$/', '', (string) $name)));
         $currentNames = array_filter([
             trim((string) $user->employee?->name),
             trim((string) $user->name),
         ]);
         $isAssignedPanelist = collect($currentNames)->contains(
-            fn ($name) => strcasecmp($assignedName, $name) === 0,
+            fn ($name) => $normalizePanelistName($assignedName) !== ''
+                && $normalizePanelistName($assignedName) === $normalizePanelistName($name),
         );
         if ($assignedName === '' || ! $isAssignedPanelist) {
             abort(403, 'Hanya panelis yang ditugaskan yang dapat mengisi penilaian ini.');
