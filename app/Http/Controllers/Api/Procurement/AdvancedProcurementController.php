@@ -143,10 +143,17 @@ class AdvancedProcurementController extends Controller
                 'vendor_ids' => "Nilai PR membutuhkan minimal {$policy['min_quotes']} quotation/vendor sesuai threshold procurement.",
             ]);
         }
+        if ($policy['max_quotes'] !== null && count($data['vendor_ids']) > $policy['max_quotes']) {
+            throw ValidationException::withMessages([
+                'vendor_ids' => "Tier 2 (Single Quote) maksimal mengundang {$policy['max_quotes']} vendor.",
+            ]);
+        }
 
         $purchaseRequestVendorIds = collect($purchaseRequest->vendor_ids ?: ($purchaseRequest->vendor_id ? [$purchaseRequest->vendor_id] : []))
-            ->map(fn ($id) => (int) $id);
-        if ($purchaseRequestVendorIds->isNotEmpty() && collect($data['vendor_ids'])->diff($purchaseRequestVendorIds)->isNotEmpty()) {
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
+        if ($purchaseRequestVendorIds->count() >= $policy['min_quotes'] && collect($data['vendor_ids'])->diff($purchaseRequestVendorIds)->isNotEmpty()) {
             throw ValidationException::withMessages([
                 'vendor_ids' => 'RFQ hanya boleh memakai vendor yang sudah dipilih pada Purchase Request.',
             ]);
@@ -155,6 +162,7 @@ class AdvancedProcurementController extends Controller
         $rfq = DB::transaction(function () use ($purchaseRequest, $data) {
             $purchaseRequest->update(['procurement_route' => 'rfq']);
             $rfq = Rfq::create([
+                'fiscal_year_id' => $purchaseRequest->fiscal_year_id,
                 'purchase_request_id' => $purchaseRequest->id,
                 'rfq_number' => $this->nextRfqNumber(),
                 'rfq_date' => $data['rfq_date'],
@@ -221,14 +229,14 @@ class AdvancedProcurementController extends Controller
         if ($policy['min_quotes'] === 0) {
             throw ValidationException::withMessages(['status' => 'PR ini tidak menggunakan RFQ quotation.']);
         }
-        if ($existingQuotation) {
-            throw ValidationException::withMessages([
-                'vendor_id' => 'Vendor ini sudah memiliki quotation pada RFQ ini. Pilih vendor lain.',
-            ]);
-        }
         if ($policy['max_quotes'] !== null && $rfq->quotations()->count() >= $policy['max_quotes']) {
             throw ValidationException::withMessages([
                 'quotations' => "Tier {$policy['tier']} (Single Quote) hanya mengizinkan maksimal {$policy['max_quotes']} quotation.",
+            ]);
+        }
+        if ($existingQuotation) {
+            throw ValidationException::withMessages([
+                'vendor_id' => 'Vendor ini sudah memiliki quotation pada RFQ ini. Pilih vendor lain.',
             ]);
         }
 
@@ -269,6 +277,9 @@ class AdvancedProcurementController extends Controller
 
     public function createCba(Rfq $rfq, Request $request, ApprovalWorkflowService $workflow): JsonResponse
     {
+        if ($rfq->status === 'cancelled') {
+            throw ValidationException::withMessages(['status' => 'CBA tidak dapat dibuat dari RFQ yang sudah dibatalkan.']);
+        }
         $rfq->loadMissing('purchaseRequest');
         $policy = $this->procurementThreshold((float) $rfq->purchaseRequest?->total_amount);
         if (! $policy['requires_cba']) {
@@ -280,14 +291,8 @@ class AdvancedProcurementController extends Controller
             ]);
         }
         $existingCba = $rfq->cba()->first();
-        if (($policy['tender_committee_size'] ?? 0) === 5) {
-            $request->validate([
-                'panelist_1_name' => ['required', 'string', 'max:120'],
-                'panelist_2_name' => ['required', 'string', 'max:120'],
-                'panelist_3_name' => ['required', 'string', 'max:120'],
-                'panelist_4_name' => ['required', 'string', 'max:120'],
-                'panelist_5_name' => ['required', 'string', 'max:120'],
-            ]);
+        if ($existingCba && $existingCba->status !== 'draft') {
+            throw ValidationException::withMessages(['status' => 'CBA yang sudah disetujui/ditolak tidak dapat diubah lagi.']);
         }
         $data = $request->validate([
             'analysis_date' => ['required', 'date'],
@@ -313,6 +318,18 @@ class AdvancedProcurementController extends Controller
             'bid_comparison' => ['nullable', 'array'],
         ]);
 
+        // Preserve existing panelist assignments when finalizing winner selection
+        if ($existingCba && ! empty($data['selected_quotation_id'])) {
+            foreach (range(1, 5) as $index) {
+                if (blank($data["panelist_{$index}_name"] ?? null)) {
+                    $data["panelist_{$index}_name"] = $existingCba["panelist_{$index}_name"];
+                }
+                if (blank($data["panelist_{$index}_position"] ?? null)) {
+                    $data["panelist_{$index}_position"] = $existingCba["panelist_{$index}_position"];
+                }
+            }
+        }
+
         $panelistNames = array_values(array_filter(array_map(
             fn ($index) => $data["panelist_{$index}_name"] ?? null,
             range(1, 5),
@@ -320,8 +337,8 @@ class AdvancedProcurementController extends Controller
         if (count($panelistNames) !== count(array_unique($panelistNames))) {
             throw ValidationException::withMessages(['panelist_1_name' => 'Panelis tidak boleh sama.']);
         }
-        $panelistCount = (int) ($policy['tender_committee_size'] ?? count($panelistNames));
-        for ($index = 1; $index <= max(1, $panelistCount); $index++) {
+        $requiredPanelistCount = max(1, (int) ($policy['tender_committee_size'] ?? 0), count($panelistNames));
+        for ($index = 1; $index <= $requiredPanelistCount; $index++) {
             if (empty($data["panelist_{$index}_name"])) {
                 throw ValidationException::withMessages([
                     "panelist_{$index}_name" => 'Semua panelis yang ditampilkan wajib dipilih.',
@@ -334,16 +351,13 @@ class AdvancedProcurementController extends Controller
                 throw ValidationException::withMessages(['status' => 'Simpan penugasan panelis terlebih dahulu. Nilai hanya diisi melalui akun panelis.']);
             }
             $data['bid_comparison'] = $existingCba->bid_comparison ?? [];
-            foreach (range(1, 5) as $index) {
-                $data["panelist_{$index}_name"] = $existingCba["panelist_{$index}_name"];
-            }
             if (blank($data['selection_reason'] ?? null)) {
                 throw ValidationException::withMessages(['selection_reason' => 'Alasan pemilihan wajib diisi saat menentukan pemenang.']);
             }
             $this->validatePanelistEvaluations(
                 $data['bid_comparison'] ?? [],
                 $rfq->quotations()->pluck('id')->all(),
-                max(1, $panelistCount),
+                $requiredPanelistCount,
             );
             $quotation = VendorQuotation::where('rfq_id', $rfq->id)->findOrFail($data['selected_quotation_id']);
         }
@@ -402,6 +416,9 @@ class AdvancedProcurementController extends Controller
 
     public function updatePanelistAssignments(Request $request, ComparativeBidAnalysis $cba): JsonResponse
     {
+        if ($cba->status !== 'draft') {
+            throw ValidationException::withMessages(['status' => 'Penugasan panelis hanya dapat diubah saat CBA berstatus draft.']);
+        }
         $cba->loadMissing('rfq.purchaseRequest');
         $policy = $this->procurementThreshold((float) $cba->rfq?->purchaseRequest?->total_amount);
         $minimumPanelists = max(1, (int) ($policy['tender_committee_size'] ?? 0));
@@ -566,7 +583,7 @@ class AdvancedProcurementController extends Controller
     public function submitCba(Request $request, ComparativeBidAnalysis $cba, ApprovalWorkflowService $workflow): JsonResponse
     {
         if ($cba->status !== 'draft') throw ValidationException::withMessages(['status' => 'Hanya CBA draft yang dapat diajukan approval.']);
-        $run = $workflow->start('cba', $cba, (float) ($cba->selectedQuotation?->total_amount ?? 0), $request->user()->id);
+        $run = $workflow->start('cba', $cba, (float) ($cba->selectedQuotation?->total_amount ?? 0), $cba->created_by ?: $request->user()->id);
         return response()->json(['success' => true, 'workflow_managed' => (bool) $run, 'message' => $run ? 'CBA diajukan ke Approval Matrix.' : 'Tidak ada Approval Matrix CBA aktif; CBA siap diapprove.', 'data' => $this->formatCba($cba->fresh(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation']))]);
     }
 
@@ -582,16 +599,18 @@ class AdvancedProcurementController extends Controller
         if (! $cba->selected_quotation_id || ! $cba->selected_vendor_id) {
             throw ValidationException::withMessages(['status' => 'CBA belum memiliki quotation pemenang. Lengkapi nilai panelis dan Generate CBA terlebih dahulu.']);
         }
+        $assignedPanelists = count(array_filter(array_map(fn ($index) => $cba->{"panelist_{$index}_name"}, range(1, 5))));
+        $requiredPanelistCount = max(1, (int) ($policy['tender_committee_size'] ?? 0), $assignedPanelists);
         $this->validatePanelistEvaluations(
             is_array($cba->bid_comparison) ? $cba->bid_comparison : [],
             $quotationIds,
-            max(1, (int) ($policy['tender_committee_size'] ?? 1)),
+            $requiredPanelistCount,
         );
         $amount = (float) ($cba->selectedQuotation?->total_amount ?? 0);
         $approvalProgress = $workflow->progressFor('cba', $cba, $request->user());
         if (($approvalProgress['requires_approval'] ?? false)
             && ($approvalProgress['status'] ?? null) === 'not_started') {
-            $workflow->start('cba', $cba, $amount, $request->user()->id);
+            $workflow->start('cba', $cba, $amount, $cba->created_by ?: $request->user()->id);
         }
         $approval = $workflow->approve('cba', $cba, $request->user(), $request->input('notes'));
         if (! $approval['managed'] && $workflow->requiresApproval('cba', $cba, $amount)) throw ValidationException::withMessages(['approval' => 'CBA harus disubmit ke Approval Matrix sebelum approval.']);
@@ -641,13 +660,16 @@ class AdvancedProcurementController extends Controller
             throw ValidationException::withMessages(['vendor' => 'Vendor dan quotation pemenang wajib dipilih sebelum PO/Contract dibuat dari CBA.']);
         }
 
+        $policy = $this->procurementThreshold((float) ($pr->total_amount ?? 0), $pr);
         $prVendorIds = collect($pr->vendor_ids ?: ($pr->vendor_id ? [$pr->vendor_id] : []))
-            ->map(fn ($id) => (int) $id);
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
         $rfqQuotationVendorIds = $cba->rfq?->quotations
             ?->pluck('vendor_id')
             ->map(fn ($id) => (int) $id)
             ?? collect();
-        if ($prVendorIds->isNotEmpty() && ! $prVendorIds->contains((int) $cba->selected_vendor_id)) {
+        if ($prVendorIds->count() >= $policy['min_quotes'] && ! $prVendorIds->contains((int) $cba->selected_vendor_id)) {
             throw ValidationException::withMessages(['vendor' => 'Vendor PO/Contract harus berasal dari daftar vendor pada Purchase Request.']);
         }
         if ($rfqQuotationVendorIds->isNotEmpty() && ! $rfqQuotationVendorIds->contains((int) $cba->selected_vendor_id)) {
@@ -668,13 +690,20 @@ class AdvancedProcurementController extends Controller
 
     public function createPoFromRfq(Rfq $rfq, Request $request): JsonResponse
     {
+        if ($rfq->status === 'cancelled') {
+            throw ValidationException::withMessages(['status' => 'PO/Contract tidak dapat dibuat dari RFQ yang sudah dibatalkan.']);
+        }
         $rfq->load([
             'purchaseRequest.lines.budgetLine.currency',
             'purchaseRequest.project.grantAgreement.donor',
             'quotations.vendor',
         ]);
-        $amount = (float) ($rfq->purchaseRequest?->total_amount ?? 0);
-        $policy = $this->procurementThreshold($amount, $rfq->purchaseRequest);
+        $pr = $rfq->purchaseRequest;
+        if (! $pr) {
+            throw ValidationException::withMessages(['purchase_request' => 'RFQ belum terhubung ke Purchase Request.']);
+        }
+        $amount = (float) ($pr->total_amount ?? 0);
+        $policy = $this->procurementThreshold($amount, $pr);
         if ($amount <= ProcurementPolicyService::TIER_1_MAX || $policy['requires_cba']) {
             throw ValidationException::withMessages(['status' => 'Threshold ini tidak menggunakan jalur PO/Contract langsung dari RFQ.']);
         }
@@ -697,10 +726,11 @@ class AdvancedProcurementController extends Controller
             'payment_method.in' => 'Transaksi di atas Rp 2.000.000 hanya diperbolehkan menggunakan metode pembayaran EBT.',
         ]);
         $quotation = $rfq->quotations()->with('vendor')->whereKey($data['selected_quotation_id'])->firstOrFail();
-        $pr = $rfq->purchaseRequest;
         $prVendorIds = collect($pr->vendor_ids ?: ($pr->vendor_id ? [$pr->vendor_id] : []))
-            ->map(fn ($id) => (int) $id);
-        if ($prVendorIds->isNotEmpty() && ! $prVendorIds->contains((int) $quotation->vendor_id)) {
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
+        if ($prVendorIds->count() >= $policy['min_quotes'] && ! $prVendorIds->contains((int) $quotation->vendor_id)) {
             throw ValidationException::withMessages(['selected_quotation_id' => 'Quotation yang dipilih harus berasal dari vendor pada Purchase Request.']);
         }
 
@@ -794,7 +824,7 @@ class AdvancedProcurementController extends Controller
 
         if ($issueType === 'contract') {
             $contractNumber = trim((string) ($data['contract_number'] ?? '')) ?: $this->nextContractNumber();
-            if (Contract::withTrashed()->where('contract_number', $contractNumber)->exists()) {
+            if (Contract::withoutGlobalScopes()->withTrashed()->where('contract_number', $contractNumber)->exists()) {
                 throw ValidationException::withMessages(['contract_number' => 'Nomor kontrak sudah digunakan.']);
             }
             $startDate = $data['contract_date'] ?? $data['po_date'];
@@ -1127,9 +1157,9 @@ class AdvancedProcurementController extends Controller
     private function nextContractNumber(): string
     {
         $prefix = 'CTR-' . now()->format('Y') . '-';
-        $seq = Contract::withTrashed()->count() + 1;
+        $seq = Contract::withoutGlobalScopes()->withTrashed()->count() + 1;
         $candidate = $prefix . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
-        while (Contract::withTrashed()->where('contract_number', $candidate)->exists()) {
+        while (Contract::withoutGlobalScopes()->withTrashed()->where('contract_number', $candidate)->exists()) {
             $seq++;
             $candidate = $prefix . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
         }

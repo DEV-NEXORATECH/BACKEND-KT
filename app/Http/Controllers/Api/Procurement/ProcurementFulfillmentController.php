@@ -78,7 +78,8 @@ class ProcurementFulfillmentController extends Controller
 
     public function approveAmendment(Request $request, PoAmendment $poAmendment): JsonResponse
     {
-        $po = $poAmendment->purchaseOrder;
+        $po = $poAmendment->purchaseOrder()->withoutGlobalScope('fiscal_year_context')->first();
+        if (! $po) throw ValidationException::withMessages(['purchase_order' => 'Purchase order untuk amendment ini tidak ditemukan.']);
         $this->ensureRelatedScope($request, PurchaseOrder::class, $po->id, 'created_by', 'purchaseRequest');
         if ($poAmendment->status !== 'pending_approval') throw ValidationException::withMessages(['status' => 'Amendment tidak menunggu approval.']);
         $changes = collect($poAmendment->changes)->mapWithKeys(fn ($value, $field) => [$field => $value['new']])->all();
@@ -110,9 +111,19 @@ class ProcurementFulfillmentController extends Controller
     {
         $term = trim((string) $request->query('search', ''));
         $prQuery = PurchaseRequest::query()->whereNotIn('status', ['draft', 'cancelled']);
-        $invoiceQuery = SupplierInvoice::query()->whereIn('status', ['draft', 'open']);
-        app(DataScopeService::class)->applyRelatedProjectScope($prQuery, $request->user(), 'created_by', 'project');
-        app(DataScopeService::class)->applyRelatedProjectScope($invoiceQuery, $request->user(), 'created_by', 'purchaseOrder.purchaseRequest');
+        $invoiceQuery = SupplierInvoice::query()->whereIn('status', ['draft', 'matched']);
+        app(DataScopeService::class)->applyScope($prQuery, $request->user(), 'created_by', 'project_id', null);
+        if (! app(DataScopeService::class)->canAccessAll($request->user())) {
+            $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
+            $invoiceQuery->where(function ($inner) use ($request, $projectIds) {
+                $inner->where('created_by', $request->user()->id);
+                if ($projectIds !== []) {
+                    $inner->orWhereHas('purchaseOrder.purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
+                        ->orWhereHas('purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
+                        ->orWhereHas('contract', fn ($q) => $q->whereIn('project_id', $projectIds));
+                }
+            });
+        }
         if ($term !== '') { $prQuery->where('pr_number', 'like', "%{$term}%"); $invoiceQuery->where('invoice_number', 'like', "%{$term}%"); }
         $items = $prQuery->latest('id')->get()->map(fn ($row) => ['id' => $row->id, 'ref' => $row->pr_number ?: '-', 'kind' => 'Purchase Request', 'status' => $row->status ?: '-'])->concat($invoiceQuery->latest('id')->get()->map(fn ($row) => ['id' => $row->id, 'ref' => $row->invoice_number ?: '-', 'kind' => 'Supplier Invoice', 'status' => $row->status ?: '-']))->sortByDesc('ref')->values();
         $meta = null; $rows = $items;
@@ -159,10 +170,9 @@ class ProcurementFulfillmentController extends Controller
 
     public function updateGoodsReceipt(Request $request, GoodsReceipt $goodsReceipt): JsonResponse
     {
-        if ($goodsReceipt->purchase_order_id) {
-            $this->ensureRelatedScope($request, GoodsReceipt::class, $goodsReceipt->id, 'created_by', 'purchaseOrder.purchaseRequest');
-        }
+        $this->ensureGrnScope($request, $goodsReceipt);
         if ($goodsReceipt->status === 'cancelled') throw ValidationException::withMessages(['status' => 'GRN sudah dibatalkan.']);
+        $isPoGrn = (bool) $goodsReceipt->purchase_order_id;
         $data = $request->validate([
             'grn_number' => ['sometimes', 'string', 'max:80', 'unique:goods_receipts,grn_number,'.$goodsReceipt->id],
             'receipt_date' => ['sometimes', 'date'], 'supplier_waybill_number' => ['nullable', 'string', 'max:100'],
@@ -171,14 +181,27 @@ class ProcurementFulfillmentController extends Controller
             'receipt_by_name' => ['nullable', 'string', 'max:120'], 'receipt_by_position' => ['nullable', 'string', 'max:120'],
             'requester_name' => ['nullable', 'string', 'max:120'], 'requester_position' => ['nullable', 'string', 'max:120'],
             'notes' => ['nullable', 'string'], 'lines' => ['sometimes', 'array', 'min:1'],
-            'lines.*.purchase_order_line_id' => ['required_with:lines', 'integer', 'exists:purchase_order_lines,id'],
+            'lines.*.purchase_order_line_id' => [$isPoGrn ? 'required_with:lines' : 'nullable', 'integer', 'exists:purchase_order_lines,id'],
+            'lines.*.item_description' => [$isPoGrn ? 'nullable' : 'required_with:lines', 'string', 'max:255'],
+            'lines.*.unit' => ['nullable', 'string', 'max:50'],
             'lines.*.received_quantity' => ['required_with:lines', 'numeric', 'min:0.01'],
+            'lines.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             'lines.*.quality_check' => ['nullable', 'string', 'max:50'], 'lines.*.comment' => ['nullable', 'string'],
         ]);
         if (isset($data['lines'])) {
-            $this->validateOrderLines($goodsReceipt->purchaseOrder, $data['lines'], $goodsReceipt->id);
+            if ($isPoGrn && $goodsReceipt->purchaseOrder) {
+                $this->validateOrderLines($goodsReceipt->purchaseOrder, $data['lines'], $goodsReceipt->id);
+            }
             $goodsReceipt->lines()->get()->each->delete();
-            foreach ($data['lines'] as $line) $goodsReceipt->lines()->create($line);
+            foreach ($data['lines'] as $line) {
+                if (! $isPoGrn) {
+                    $qty = round((float) $line['received_quantity'], 2);
+                    $price = round((float) ($line['unit_price'] ?? 0), 2);
+                    $line['purchase_order_line_id'] = null;
+                    $line['total_amount'] = round($qty * $price, 2);
+                }
+                $goodsReceipt->lines()->create($line);
+            }
             unset($data['lines']);
         }
         $goodsReceipt->update($data);
@@ -187,11 +210,9 @@ class ProcurementFulfillmentController extends Controller
 
     public function cancelGoodsReceipt(Request $request, GoodsReceipt $goodsReceipt): JsonResponse
     {
-        if ($goodsReceipt->purchase_order_id) {
-            $this->ensureRelatedScope($request, GoodsReceipt::class, $goodsReceipt->id, 'created_by', 'purchaseOrder.purchaseRequest');
-        }
+        $this->ensureGrnScope($request, $goodsReceipt);
         if ($goodsReceipt->status === 'cancelled') throw ValidationException::withMessages(['status' => 'GRN sudah dibatalkan.']);
-        if (SupplierInvoice::query()->where('goods_receipt_id', $goodsReceipt->id)->whereNotIn('status', ['cancelled'])->exists()) throw ValidationException::withMessages(['status' => 'GRN yang sudah direferensikan invoice tidak dapat dibatalkan.']);
+        if (SupplierInvoice::withoutGlobalScopes()->whereNull('deleted_at')->where('goods_receipt_id', $goodsReceipt->id)->whereNotIn('status', ['cancelled'])->exists()) throw ValidationException::withMessages(['status' => 'GRN yang sudah direferensikan invoice tidak dapat dibatalkan.']);
         $goodsReceipt->update(['status' => 'cancelled']);
         return response()->json(['success' => true, 'message' => 'GRN berhasil dibatalkan.', 'data' => $this->formatGrn($goodsReceipt->fresh($this->grnRelations()))]);
     }
@@ -291,36 +312,51 @@ class ProcurementFulfillmentController extends Controller
 
     public function showSupplierInvoice(Request $request, SupplierInvoice $supplierInvoice): JsonResponse
     {
-        if ($supplierInvoice->purchase_order_id) {
-            $this->ensureRelatedScope($request, SupplierInvoice::class, $supplierInvoice->id, 'created_by', 'purchaseOrder.purchaseRequest');
-        }
+        $this->ensureInvoiceScope($request, $supplierInvoice);
         return response()->json(['success' => true, 'data' => $this->formatInvoice($supplierInvoice->load(['purchaseOrder:id,po_number', 'contract:id,contract_number,title', 'goodsReceipt:id,grn_number', 'supplierContractNotification:id,scn_number,status', 'vendor:id,code,name', 'tax:id,code,name,tax_type,rate_percent', 'lines']))]);
     }
 
     public function updateSupplierInvoice(Request $request, SupplierInvoice $supplierInvoice): JsonResponse
     {
-        $this->ensureRelatedScope($request, SupplierInvoice::class, $supplierInvoice->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        $this->ensureInvoiceScope($request, $supplierInvoice);
         if (! in_array($supplierInvoice->status, ['draft', 'matched'], true)) throw ValidationException::withMessages(['status' => 'Invoice hanya dapat diubah saat draft atau matched.']);
-        $data = $request->validate(['invoice_date' => ['sometimes', 'date'], 'due_date' => ['nullable', 'date'], 'tax_id' => ['nullable', 'integer', 'exists:taxes,id'], 'notes' => ['nullable', 'string'], 'lines' => ['sometimes', 'array', 'min:1'], 'lines.*.purchase_order_line_id' => ['required_with:lines', 'integer', 'exists:purchase_order_lines,id'], 'lines.*.item_description' => ['required_with:lines', 'string', 'max:255'], 'lines.*.quantity' => ['required_with:lines', 'numeric', 'min:0.01'], 'lines.*.unit_price' => ['required_with:lines', 'numeric', 'min:0.01']]);
+        $isPoInvoice = (bool) $supplierInvoice->purchase_order_id;
+        $data = $request->validate([
+            'invoice_date' => ['sometimes', 'date'], 'due_date' => ['nullable', 'date'], 'tax_id' => ['nullable', 'integer', 'exists:taxes,id'], 'notes' => ['nullable', 'string'],
+            'lines' => ['sometimes', 'array', 'min:1'],
+            'lines.*.purchase_order_line_id' => [$isPoInvoice ? 'required_with:lines' : 'nullable', 'integer', 'exists:purchase_order_lines,id'],
+            'lines.*.item_description' => ['required_with:lines', 'string', 'max:255'],
+            'lines.*.quantity' => ['required_with:lines', 'numeric', 'min:0.01'],
+            'lines.*.unit_price' => ['required_with:lines', 'numeric', 'min:0.01'],
+        ]);
         if (isset($data['lines'])) {
-            $this->validateOrderLines($supplierInvoice->purchaseOrder, $data['lines']);
+            if ($isPoInvoice && $supplierInvoice->purchaseOrder) {
+                $this->validateOrderLines($supplierInvoice->purchaseOrder, $data['lines']);
+            }
             $supplierInvoice->lines()->get()->each->delete();
             $total = 0;
-            foreach ($data['lines'] as $line) { $line['total_amount'] = round((float) $line['quantity'] * (float) $line['unit_price'], 2); $total += $line['total_amount']; $supplierInvoice->lines()->create($line); }
+            foreach ($data['lines'] as $line) {
+                $line['total_amount'] = round((float) $line['quantity'] * (float) $line['unit_price'], 2);
+                if (! $isPoInvoice) {
+                    $line['purchase_order_line_id'] = null;
+                }
+                $total += $line['total_amount'];
+                $supplierInvoice->lines()->create($line);
+            }
             $data['total_amount'] = $total;
             $supplierInvoice->update(['match_status' => 'unchecked', 'status' => 'draft']);
             unset($data['lines']);
         }
         $supplierInvoice->update($data);
-        return response()->json(['success' => true, 'message' => 'Supplier invoice berhasil diperbarui.', 'data' => $this->formatInvoice($supplierInvoice->fresh(['purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'vendor:id,code,name', 'lines']))]);
+        return response()->json(['success' => true, 'message' => 'Supplier invoice berhasil diperbarui.', 'data' => $this->formatInvoice($supplierInvoice->fresh(['purchaseOrder:id,po_number', 'contract:id,contract_number,title', 'goodsReceipt:id,grn_number', 'vendor:id,code,name', 'lines']))]);
     }
 
     public function cancelSupplierInvoice(Request $request, SupplierInvoice $supplierInvoice): JsonResponse
     {
-        $this->ensureRelatedScope($request, SupplierInvoice::class, $supplierInvoice->id, 'created_by', 'purchaseOrder.purchaseRequest');
+        $this->ensureInvoiceScope($request, $supplierInvoice);
         if (in_array($supplierInvoice->status, ['posted', 'paid', 'cancelled'], true)) throw ValidationException::withMessages(['status' => 'Invoice tidak dapat dibatalkan dari status saat ini.']);
         $supplierInvoice->update(['status' => 'cancelled']);
-        return response()->json(['success' => true, 'message' => 'Supplier invoice berhasil dibatalkan.', 'data' => $this->formatInvoice($supplierInvoice->fresh(['purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'vendor:id,code,name', 'lines']))]);
+        return response()->json(['success' => true, 'message' => 'Supplier invoice berhasil dibatalkan.', 'data' => $this->formatInvoice($supplierInvoice->fresh(['purchaseOrder:id,po_number', 'contract:id,contract_number,title', 'goodsReceipt:id,grn_number', 'vendor:id,code,name', 'lines']))]);
     }
 
     public function purchaseOrders(Request $request): JsonResponse
@@ -349,8 +385,9 @@ class ProcurementFulfillmentController extends Controller
         $query->when($request->filled('search'), function ($q) use ($request) {
             $search = '%'.trim((string) $request->input('search')).'%';
             $q->where(function ($scope) use ($search) {
-                $scope->where('po_number', 'like', $search)->orWhere('description', 'like', $search)->orWhere('supplier_company_name', 'like', $search)
-                    ->orWhereHas('purchaseRequest', fn ($pr) => $pr->where('pr_number', 'like', $search));
+                $scope->where('po_number', 'like', $search)->orWhere('terms', 'like', $search)->orWhere('supplier_company_name', 'like', $search)
+                    ->orWhereHas('purchaseRequest', fn ($pr) => $pr->where('pr_number', 'like', $search)->orWhere('justification', 'like', $search))
+                    ->orWhereHas('vendor', fn ($vendor) => $vendor->where('name', 'like', $search));
             });
         })->when($request->input('status') === 'completed', fn ($q) => $q->whereIn('status', ['completed', 'received', 'approved']))
             ->when($request->input('status') === 'pending', fn ($q) => $q->whereNotIn('status', ['completed', 'received', 'approved']))
@@ -414,8 +451,13 @@ class ProcurementFulfillmentController extends Controller
     public function cancelPurchaseOrder(Request $request, PurchaseOrder $purchaseOrder): JsonResponse
     {
         $this->ensureRelatedScope($request, PurchaseOrder::class, $purchaseOrder->id, 'created_by', 'purchaseRequest');
-        if (! in_array($purchaseOrder->status, ['draft', 'approved'], true)) throw ValidationException::withMessages(['status' => 'PO tidak dapat dibatalkan dari status saat ini.']);
-        if ($purchaseOrder->goodsReceipts()->exists() || $purchaseOrder->supplierInvoices()->exists()) throw ValidationException::withMessages(['status' => 'PO yang sudah memiliki GRN atau invoice tidak dapat dibatalkan.']);
+        if (! in_array($purchaseOrder->status, ['draft', 'submitted', 'approved'], true)) throw ValidationException::withMessages(['status' => 'PO tidak dapat dibatalkan dari status saat ini.']);
+        $hasActiveGrn = $purchaseOrder->goodsReceipts()->where('status', '!=', 'cancelled')->exists();
+        $hasActiveScn = $purchaseOrder->scns()->where('status', '!=', 'cancelled')->exists();
+        $hasActiveInvoice = $purchaseOrder->supplierInvoices()->where('status', '!=', 'cancelled')->exists();
+        if ($hasActiveGrn || $hasActiveScn || $hasActiveInvoice) {
+            throw ValidationException::withMessages(['status' => 'PO yang sudah memiliki GRN, SCN, atau invoice aktif tidak dapat dibatalkan.']);
+        }
         $purchaseOrder->update(['status' => 'cancelled']);
         return response()->json(['success' => true, 'message' => 'PO berhasil dibatalkan.', 'data' => $this->formatPo($purchaseOrder->fresh(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']))]);
     }
@@ -505,6 +547,7 @@ class ProcurementFulfillmentController extends Controller
         $po = DB::transaction(function () use ($purchaseRequest, $data) {
             $vendor = $purchaseRequest->vendor;
             $po = PurchaseOrder::create([
+                'fiscal_year_id' => $purchaseRequest->fiscal_year_id,
                 'purchase_request_id' => $purchaseRequest->id,
                 'vendor_id' => $purchaseRequest->vendor_id,
                 'po_number' => $data['po_number'] ?? ('PO-'.now()->format('YmdHis').'-'.random_int(100, 999)),
@@ -798,8 +841,24 @@ class ProcurementFulfillmentController extends Controller
         $invoice = DB::transaction(function () use ($purchaseOrder, $data) {
             $lines = $data['lines'];
             unset($data['lines']);
+            $invoiceNumber = trim((string) ($data['invoice_number'] ?? ''));
+            if ($invoiceNumber === '') {
+                $base = substr('INV-'.$purchaseOrder->po_number, 0, 72);
+                $invoiceNumber = $base;
+                $suffix = 1;
+                while (SupplierInvoice::withoutGlobalScopes()->where('invoice_number', $invoiceNumber)->exists()) {
+                    $suffix++;
+                    $invoiceNumber = substr($base, 0, 72).'-'.$suffix;
+                }
+            } elseif (SupplierInvoice::withoutGlobalScopes()->where('invoice_number', $invoiceNumber)->exists()) {
+                throw ValidationException::withMessages(['invoice_number' => 'Nomor invoice sudah digunakan.']);
+            }
+            $data['invoice_number'] = $invoiceNumber;
+
             $invoice = SupplierInvoice::create([
                 ...$data,
+                'fiscal_year_id' => $purchaseOrder->fiscal_year_id,
+                'purchase_request_id' => $purchaseOrder->purchase_request_id,
                 'purchase_order_id' => $purchaseOrder->id,
                 'contract_id' => null,
                 'vendor_id' => $purchaseOrder->vendor_id,
@@ -810,13 +869,25 @@ class ProcurementFulfillmentController extends Controller
                 'total_amount' => 0,
             ]);
 
+            $purchaseOrder->loadMissing('lines');
             $total = 0;
             foreach ($lines as $line) {
-                $line['total_amount'] = round((float) $line['quantity'] * (float) $line['unit_price'], 2);
+                $poLine = $purchaseOrder->lines->firstWhere('id', $line['purchase_order_line_id']);
+                $qty = (float) $line['quantity'];
+                $unitPrice = (float) $line['unit_price'];
+                if ($poLine && abs($qty - (float) $poLine->quantity) < 0.0001 && abs($unitPrice - (float) $poLine->unit_price) < 0.01) {
+                    $line['total_amount'] = round((float) $poLine->total_amount, 2);
+                } else {
+                    $line['total_amount'] = round($qty * $unitPrice, 2);
+                }
                 $total += $line['total_amount'];
                 $invoice->lines()->create($line);
             }
-            $invoice->update(['total_amount' => $total]);
+            $invoice->update([
+                'total_amount' => round($total, 2),
+                'original_amount' => round($total, 2),
+                'converted_amount' => round($total, 2),
+            ]);
 
             return $invoice->load(['purchaseOrder:id,po_number', 'contract:id,contract_number,title', 'goodsReceipt:id,grn_number', 'supplierContractNotification:id,scn_number,status', 'vendor:id,code,name,npwp', 'tax:id,code,name,tax_type,rate_percent', 'lines']);
         });
@@ -853,7 +924,8 @@ class ProcurementFulfillmentController extends Controller
 
         // Cegah invoice ganda untuk Contract yang sama: jika sudah ada AP draft dari
         // contract_completed, tautkan & perbarui draft tersebut alih-alih membuat invoice kedua.
-        $existingInvoice = SupplierInvoice::query()
+        $existingInvoice = SupplierInvoice::withoutGlobalScopes()
+            ->whereNull('deleted_at')
             ->where('status', '!=', 'cancelled')
             ->where(function ($query) use ($contract) {
                 $query->where('contract_id', $contract->id)
@@ -899,7 +971,7 @@ class ProcurementFulfillmentController extends Controller
                     'updated_by' => request()->user()->id,
                 ];
                 if (! empty($data['invoice_number']) && $data['invoice_number'] !== $existingInvoice->invoice_number) {
-                    if (SupplierInvoice::withTrashed()->where('invoice_number', $data['invoice_number'])->where('id', '!=', $existingInvoice->id)->exists()) {
+                    if (SupplierInvoice::withoutGlobalScopes()->where('invoice_number', $data['invoice_number'])->where('id', '!=', $existingInvoice->id)->exists()) {
                         throw ValidationException::withMessages(['invoice_number' => 'Nomor invoice sudah digunakan.']);
                     }
                     $updateData['invoice_number'] = $data['invoice_number'];
@@ -917,8 +989,16 @@ class ProcurementFulfillmentController extends Controller
                 }
                 $invoice = $existingInvoice;
             } else {
-                $invoiceNumber = trim((string) ($data['invoice_number'] ?? '')) ?: ('INV-'.$contract->contract_number);
-                if (SupplierInvoice::withTrashed()->where('invoice_number', $invoiceNumber)->exists()) {
+                $invoiceNumber = trim((string) ($data['invoice_number'] ?? ''));
+                if ($invoiceNumber === '') {
+                    $base = substr('INV-'.$contract->contract_number, 0, 72);
+                    $invoiceNumber = $base;
+                    $suffix = 1;
+                    while (SupplierInvoice::withoutGlobalScopes()->where('invoice_number', $invoiceNumber)->exists()) {
+                        $suffix++;
+                        $invoiceNumber = substr($base, 0, 72).'-'.$suffix;
+                    }
+                } elseif (SupplierInvoice::withoutGlobalScopes()->where('invoice_number', $invoiceNumber)->exists()) {
                     throw ValidationException::withMessages(['invoice_number' => 'Nomor invoice sudah digunakan.']);
                 }
                 $invoice = SupplierInvoice::create([
@@ -1431,7 +1511,14 @@ class ProcurementFulfillmentController extends Controller
                 $acceptable = $supplierInvoice->goodsReceipt?->acceptable_for_payment !== false;
                 foreach ($supplierInvoice->goodsReceipt?->lines ?? [] as $line) {
                     $poLine = $supplierInvoice->purchaseOrder->lines->firstWhere('id', $line->purchase_order_line_id);
-                    $receivedTotal += round((float) $line->received_quantity * (float) ($poLine?->unit_price ?? 0), 2);
+                    $receivedQty = (float) $line->received_quantity;
+                    if ($poLine && (float) $poLine->quantity > 0 && abs($receivedQty - (float) $poLine->quantity) < 0.0001) {
+                        $receivedTotal += round((float) $poLine->total_amount, 2);
+                    } elseif ($poLine && (float) $poLine->quantity > 0) {
+                        $receivedTotal += round((float) $poLine->total_amount * ($receivedQty / (float) $poLine->quantity), 2);
+                    } else {
+                        $receivedTotal += round($receivedQty * (float) ($poLine?->unit_price ?? 0), 2);
+                    }
                 }
                 $receivedTotal = round($receivedTotal, 2);
             }
@@ -1452,6 +1539,15 @@ class ProcurementFulfillmentController extends Controller
                 $issuedScn = $supplierInvoice->contract->scns->first(fn ($item) => $item->status === 'issued' && $item->acceptable_for_payment !== false);
                 if ($issuedScn) {
                     $receivedTotal = $sourceTotal;
+                } else {
+                    $contractGrns = $supplierInvoice->contract->goodsReceipts->filter(fn ($grn) => $grn->status !== 'cancelled' && $grn->acceptable_for_payment !== false);
+                    foreach ($contractGrns as $grn) {
+                        foreach ($grn->lines as $line) {
+                            $lineTotal = (float) ($line->total_amount ?? ((float) $line->received_quantity * (float) ($line->unit_price ?? 0)));
+                            $receivedTotal += round($lineTotal, 2);
+                        }
+                    }
+                    $receivedTotal = round($receivedTotal, 2);
                 }
             }
         }
@@ -1500,9 +1596,35 @@ class ProcurementFulfillmentController extends Controller
 
     private function ensureRelatedScope(Request $request, string $model, int $id, string $ownerColumn, string $relationPath): void
     {
-        $query = $model::query()->whereKey($id);
+        $query = $model::withoutGlobalScope('fiscal_year_context')->whereKey($id);
         app(DataScopeService::class)->applyRelatedProjectScope($query, $request->user(), $ownerColumn, $relationPath);
         if (! $query->exists()) abort(Response::HTTP_FORBIDDEN, 'Tidak boleh mengakses dokumen procurement ini.');
+    }
+
+    private function ensureGrnScope(Request $request, GoodsReceipt $goodsReceipt): void
+    {
+        if (app(DataScopeService::class)->canAccessAll($request->user())) return;
+        if ((int) $goodsReceipt->created_by === (int) $request->user()->id) return;
+        $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
+        $goodsReceipt->loadMissing(['purchaseOrder.purchaseRequest', 'contract']);
+        $projectId = $goodsReceipt->purchaseOrder?->purchaseRequest?->project_id ?? $goodsReceipt->contract?->project_id;
+        if (! $projectId || ! in_array((int) $projectId, $projectIds, true)) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak boleh mengakses dokumen GRN ini.');
+        }
+    }
+
+    private function ensureInvoiceScope(Request $request, SupplierInvoice $supplierInvoice): void
+    {
+        if (app(DataScopeService::class)->canAccessAll($request->user())) return;
+        if ((int) $supplierInvoice->created_by === (int) $request->user()->id) return;
+        $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
+        $supplierInvoice->loadMissing(['purchaseOrder.purchaseRequest', 'purchaseRequest', 'contract']);
+        $projectId = $supplierInvoice->purchaseOrder?->purchaseRequest?->project_id
+            ?? $supplierInvoice->purchaseRequest?->project_id
+            ?? $supplierInvoice->contract?->project_id;
+        if (! $projectId || ! in_array((int) $projectId, $projectIds, true)) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak boleh mengakses supplier invoice ini.');
+        }
     }
 
     private function formatPo(PurchaseOrder $po): array

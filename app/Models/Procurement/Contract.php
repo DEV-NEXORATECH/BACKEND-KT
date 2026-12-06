@@ -118,6 +118,11 @@ class Contract extends Model
         return $this->hasMany(SupplierContractNotification::class, 'contract_id');
     }
 
+    public function resolveRouteBindingQuery($query, $value, $field = null)
+    {
+        return parent::resolveRouteBindingQuery($query, $value, $field)->withoutGlobalScope('fiscal_year_context');
+    }
+
     public function supplierInvoices(): \Illuminate\Database\Eloquent\Relations\HasMany
     {
         return $this->hasMany(SupplierInvoice::class, 'contract_id');

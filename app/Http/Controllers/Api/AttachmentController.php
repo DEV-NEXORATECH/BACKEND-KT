@@ -84,17 +84,23 @@ class AttachmentController extends Controller
             throw ValidationException::withMessages(['attachment' => 'Lampiran tidak ditemukan pada indeks tersebut.']);
         }
 
-        $filePath = $attachments[$index];
-
-        if (! Storage::disk('local')->exists($filePath)) {
-            // Check if legacy relative path string without disk prefix
-            if (file_exists(storage_path('app/'.$filePath))) {
-                return response()->download(storage_path('app/'.$filePath));
-            }
-            throw ValidationException::withMessages(['file' => 'File fisik tidak ditemukan di server.']);
+        $entry = $attachments[$index];
+        $filePath = is_array($entry) ? ($entry['path'] ?? null) : $entry;
+        if (! is_string($filePath) || $filePath === '') {
+            throw ValidationException::withMessages(['file' => 'Path lampiran tidak valid.']);
         }
 
-        return Storage::disk('local')->download($filePath);
+        if (Storage::disk('local')->exists($filePath)) {
+            return Storage::disk('local')->download($filePath);
+        }
+        if (Storage::disk('public')->exists($filePath)) {
+            return Storage::disk('public')->download($filePath);
+        }
+        // Check if legacy relative path string without disk prefix
+        if (file_exists(storage_path('app/'.$filePath))) {
+            return response()->download(storage_path('app/'.$filePath));
+        }
+        throw ValidationException::withMessages(['file' => 'File fisik tidak ditemukan di server.']);
     }
 
     /**

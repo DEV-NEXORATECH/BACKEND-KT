@@ -90,4 +90,9 @@ class ProcurementWaiver extends Model
     {
         return $this->belongsTo(User::class, 'created_by');
     }
+
+    public function resolveRouteBindingQuery($query, $value, $field = null)
+    {
+        return parent::resolveRouteBindingQuery($query, $value, $field)->withoutGlobalScope('fiscal_year_context');
+    }
 }

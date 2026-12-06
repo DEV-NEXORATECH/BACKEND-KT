@@ -10,8 +10,9 @@ use App\Services\Rbac\DataScopeService;
 use App\Services\Approval\ApprovalWorkflowService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 
 class ContractController extends Controller
@@ -120,7 +121,6 @@ class ContractController extends Controller
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
             'total_value' => ['required', 'numeric', 'min:0'],
             'currency' => ['nullable', 'string', 'max:10'],
-            'status' => ['nullable', 'string', 'in:draft,pending_approval,ongoing,completed,active,expiring_soon,expired,terminated'],
             'signature_file' => ['nullable', 'file', 'mimes:pdf,png,jpg,jpeg', 'max:5120'],
             'payment_terms' => ['nullable', 'string'],
             'payment_method' => ['nullable', 'string', 'in:cash,ebt'],
@@ -136,13 +136,17 @@ class ContractController extends Controller
         }
 
         if (empty($data['contract_number'])) {
-            $data['contract_number'] = 'CTR-' . now()->format('Y') . '-' . str_pad((string) (Contract::withTrashed()->count() + 1), 3, '0', STR_PAD_LEFT);
+            $prefix = 'CTR-' . now()->format('Y') . '-';
+            $seq = Contract::withoutGlobalScopes()->withTrashed()->count() + 1;
+            $candidate = $prefix . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
+            while (Contract::withoutGlobalScopes()->withTrashed()->where('contract_number', $candidate)->exists()) {
+                $seq++;
+                $candidate = $prefix . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
+            }
+            $data['contract_number'] = $candidate;
         }
 
-        if (empty($data['status'])) {
-            $data['status'] = 'draft';
-        }
-
+        $data['status'] = 'draft';
         $data['created_by'] = $request->user()?->id;
 
         if ($request->hasFile('signature_file')) {
@@ -160,6 +164,10 @@ class ContractController extends Controller
 
     public function update(Request $request, Contract $contract): JsonResponse
     {
+        if ($contract->status !== 'draft') {
+            throw ValidationException::withMessages(['status' => 'Kontrak hanya dapat diubah saat berstatus draft.']);
+        }
+
         $data = $request->validate([
             'contract_number' => ['sometimes', 'string', 'max:80', 'unique:procurement_contracts,contract_number,' . $contract->id],
             'contract_type' => ['sometimes', 'string', 'max:50'],
@@ -175,7 +183,6 @@ class ContractController extends Controller
             'end_date' => ['sometimes', 'date', 'after_or_equal:start_date'],
             'total_value' => ['sometimes', 'numeric', 'min:0'],
             'currency' => ['nullable', 'string', 'max:10'],
-            'status' => ['nullable', 'string', 'in:draft,pending_approval,ongoing,completed,active,expiring_soon,expired,terminated'],
             'payment_terms' => ['nullable', 'string'],
             'payment_method' => ['nullable', 'string', 'in:cash,ebt'],
             'scope_of_work' => ['nullable', 'string'],
@@ -183,8 +190,12 @@ class ContractController extends Controller
         ]);
 
         $effectiveTotal = (float) ($data['total_value'] ?? $contract->total_value ?? 0);
-        if ($effectiveTotal > 2000000 && ($data['payment_method'] ?? null) === 'cash') {
+        $effectivePaymentMethod = $data['payment_method'] ?? $contract->payment_method;
+        if ($effectiveTotal > 2000000 && $effectivePaymentMethod === 'cash') {
             throw ValidationException::withMessages(['payment_method' => 'Transaksi di atas Rp 2.000.000 hanya diperbolehkan menggunakan metode pembayaran EBT.']);
+        }
+        if ($effectiveTotal > 2000000 && empty($effectivePaymentMethod)) {
+            $data['payment_method'] = 'ebt';
         }
 
         $contract->update($data);
@@ -271,58 +282,87 @@ class ContractController extends Controller
         if (! in_array($contract->status, ['active', 'ongoing'], true)) {
             throw ValidationException::withMessages(['status' => 'Hanya kontrak aktif atau ongoing yang dapat diselesaikan.']);
         }
-        $contract->update(['status' => 'completed']);
-        // Cegah invoice ganda untuk Contract yang sama: cari berdasarkan contract_id
-        // maupun reference_number (contract_completed).
-        $invoice = SupplierInvoice::query()
-            ->where('status', '!=', 'cancelled')
-            ->where(function ($query) use ($contract) {
-                $query->where('contract_id', $contract->id)
-                    ->orWhere(function ($legacy) use ($contract) {
-                        $legacy->where('reference_number', $contract->contract_number)
-                            ->where('source_type', 'contract_completed');
-                    });
-            })
-            ->latest('id')
-            ->first();
 
-        $linkedExisting = false;
-        if ($invoice) {
-            $linkedExisting = true;
-            if (! $invoice->contract_id) {
-                $invoice->update(['contract_id' => $contract->id]);
+        [$invoice, $linkedExisting] = DB::transaction(function () use ($contract) {
+            // Cegah invoice ganda untuk Contract yang sama: cari berdasarkan contract_id
+            // maupun reference_number (contract_completed), lintas fiscal year.
+            $invoice = SupplierInvoice::withoutGlobalScopes()
+                ->whereNull('deleted_at')
+                ->where('status', '!=', 'cancelled')
+                ->where(function ($query) use ($contract) {
+                    $query->where('contract_id', $contract->id)
+                        ->orWhere(function ($legacy) use ($contract) {
+                            $legacy->where('reference_number', $contract->contract_number)
+                                ->where('source_type', 'contract_completed');
+                        });
+                })
+                ->latest('id')
+                ->first();
+
+            $linkedExisting = false;
+            if ($invoice) {
+                $linkedExisting = true;
+                if (! $invoice->contract_id) {
+                    $invoice->update(['contract_id' => $contract->id]);
+                }
+            } else {
+                $coa = ChartOfAccount::query()
+                    ->whereIn('account_type', ['expense', 'EXPENSE'])
+                    ->where('is_header', false)
+                    ->orderBy('id')
+                    ->first();
+                if (! $coa) {
+                    throw ValidationException::withMessages(['coa_id' => 'COA Expense detail belum tersedia untuk membuat AP otomatis.']);
+                }
+
+                $baseNumber = substr('AP-' . $contract->contract_number, 0, 72);
+                $invoiceNumber = $baseNumber;
+                $suffix = 1;
+                while (SupplierInvoice::withoutGlobalScopes()->where('invoice_number', $invoiceNumber)->exists()) {
+                    $suffix++;
+                    $invoiceNumber = substr($baseNumber, 0, 72) . '-' . $suffix;
+                }
+
+                $invoice = SupplierInvoice::create([
+                    'fiscal_year_id' => $contract->fiscal_year_id,
+                    'purchase_request_id' => $contract->purchase_request_id,
+                    'purchase_order_id' => null,
+                    'contract_id' => $contract->id,
+                    'vendor_id' => $contract->vendor_id,
+                    'coa_id' => $coa->id,
+                    'invoice_number' => $invoiceNumber,
+                    'reference_number' => $contract->contract_number,
+                    'invoice_date' => now()->toDateString(),
+                    'due_date' => $contract->end_date?->toDateString(),
+                    'currency_code' => $contract->currency ?: 'IDR',
+                    'payment_method' => $contract->payment_method ?: ((float) $contract->total_value > 2000000 ? 'ebt' : null),
+                    'exchange_rate' => 1,
+                    'original_amount' => $contract->total_value,
+                    'converted_amount' => $contract->total_value,
+                    'total_amount' => $contract->total_value,
+                    'paid_amount' => 0,
+                    'status' => 'draft',
+                    'match_status' => 'unchecked',
+                    'notes' => 'Automatically created from completed contract ' . $contract->contract_number,
+                    'source_type' => 'contract_completed',
+                    'created_by' => request()->user()?->id,
+                    'updated_by' => request()->user()?->id,
+                ]);
+
+                $invoice->lines()->create([
+                    'purchase_order_line_id' => null,
+                    'item_description' => $contract->title ?: ('Contract ' . $contract->contract_number),
+                    'quantity' => 1,
+                    'unit_price' => $contract->total_value,
+                    'total_amount' => $contract->total_value,
+                ]);
             }
-        } else {
-            $coa = ChartOfAccount::query()->whereIn('account_type', ['expense', 'EXPENSE'])->orderBy('id')->first();
-            if (! $coa) {
-                throw ValidationException::withMessages(['coa_id' => 'COA Expense belum tersedia untuk membuat AP otomatis.']);
-            }
-            $invoice = SupplierInvoice::create([
-                'fiscal_year_id' => $contract->fiscal_year_id,
-                'purchase_request_id' => $contract->purchase_request_id,
-                'purchase_order_id' => null,
-                'contract_id' => $contract->id,
-                'vendor_id' => $contract->vendor_id,
-                'coa_id' => $coa->id,
-                'invoice_number' => 'AP-' . $contract->contract_number,
-                'reference_number' => $contract->contract_number,
-                'invoice_date' => now()->toDateString(),
-                'due_date' => $contract->end_date?->toDateString(),
-                'currency_code' => $contract->currency ?: 'IDR',
-                'payment_method' => $contract->payment_method ?: ((float) $contract->total_value > 2000000 ? 'ebt' : null),
-                'exchange_rate' => 1,
-                'original_amount' => $contract->total_value,
-                'converted_amount' => $contract->total_value,
-                'total_amount' => $contract->total_value,
-                'paid_amount' => 0,
-                'status' => 'draft',
-                'match_status' => 'unchecked',
-                'notes' => 'Automatically created from completed contract ' . $contract->contract_number,
-                'source_type' => 'contract_completed',
-                'created_by' => request()->user()?->id,
-                'updated_by' => request()->user()?->id,
-            ]);
-        }
+
+            $contract->update(['status' => 'completed']);
+
+            return [$invoice, $linkedExisting];
+        });
+
         return response()->json([
             'success' => true,
             'message' => $linkedExisting

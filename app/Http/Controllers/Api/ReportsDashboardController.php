@@ -298,32 +298,46 @@ class ReportsDashboardController extends Controller
     {
         $supplierInvoice->load([
             'vendor:id,code,name',
-            'tax:id,code,name,rate',
+            'tax:id,code,name,tax_type,rate_percent',
             'lines',
-            'goodsReceipt.lines',
+            'goodsReceipt.lines.purchaseOrderLine',
+            'supplierContractNotification',
+            'contract.vendor:id,code,name',
+            'contract.purchaseRequest.requester:id,name,email',
+            'contract.purchaseRequest.department:id,name',
+            'contract.purchaseRequest.project:id,code,name',
+            'contract.purchaseRequest.lines.budgetLine.grantAgreement.donor:id,code,name',
             'purchaseOrder.lines',
             'purchaseOrder.vendor:id,code,name',
             'purchaseOrder.purchaseRequest.requester:id,name,email',
             'purchaseOrder.purchaseRequest.department:id,name',
             'purchaseOrder.purchaseRequest.project:id,code,name',
             'purchaseOrder.purchaseRequest.lines.budgetLine.grantAgreement.donor:id,code,name',
+            'purchaseRequest.requester:id,name,email',
+            'purchaseRequest.department:id,name',
+            'purchaseRequest.project:id,code,name',
+            'purchaseRequest.lines.budgetLine.grantAgreement.donor:id,code,name',
         ]);
 
         $po = $supplierInvoice->purchaseOrder;
-        $pr = $po?->purchaseRequest;
+        $contract = $supplierInvoice->contract;
+        $pr = $po?->purchaseRequest ?? $contract?->purchaseRequest ?? $supplierInvoice->purchaseRequest;
         $grn = $supplierInvoice->goodsReceipt;
+        $scn = $supplierInvoice->supplierContractNotification;
 
         // Trace journal entry if exists
         $journal = null;
-        if ($supplierInvoice->journal_id && \Illuminate\Support\Facades\Schema::hasTable('accounting_journals')) {
-            $journal = \App\Models\Accounting\Journal::with('lines.account:id,code,name')->find($supplierInvoice->journal_id);
+        if ($supplierInvoice->journal_id && \Illuminate\Support\Facades\Schema::hasTable('journals')) {
+            $journal = \App\Models\Accounting\Journal::withoutGlobalScope('fiscal_year_context')
+                ->with('lines.account:id,code,name')
+                ->find($supplierInvoice->journal_id);
         }
 
         // Trace budget line info
         $budgetLines = $pr?->lines->map(fn ($line) => [
             'budget_line_id' => $line->budget_line_id,
-            'budget_line_code' => $line->budgetLine?->code,
-            'budget_line_name' => $line->budgetLine?->name,
+            'budget_line_code' => $line->budgetLine?->line_code,
+            'budget_line_name' => $line->budgetLine?->description,
             'donor_name' => $line->budgetLine?->grantAgreement?->donor?->name ?? 'Internal / General',
             'item_description' => $line->item_description,
             'total_amount' => (float) $line->total_amount,
@@ -341,6 +355,7 @@ class ReportsDashboardController extends Controller
                     'paid_amount' => (float) $supplierInvoice->paid_amount,
                     'status' => $supplierInvoice->status,
                     'match_status' => $supplierInvoice->match_status,
+                    'payment_method' => $supplierInvoice->payment_method,
                     'notes' => $supplierInvoice->notes,
                     'vendor' => $supplierInvoice->vendor,
                     'tax' => $supplierInvoice->tax,
@@ -350,9 +365,26 @@ class ReportsDashboardController extends Controller
                     'id' => $grn->id,
                     'grn_number' => $grn->grn_number,
                     'receipt_date' => $grn->receipt_date?->toDateString(),
-                    'delivery_order_number' => $grn->delivery_order_number,
+                    'delivery_order_number' => $grn->supplier_waybill_number,
                     'status' => $grn->status,
-                    'lines' => $grn->lines,
+                    'lines' => $grn->lines->map(function ($line) {
+                        $unitPrice = (float) ($line->purchaseOrderLine?->unit_price ?? $line->unit_price ?? 0);
+                        $qty = (float) $line->received_quantity;
+                        return [
+                            'id' => $line->id,
+                            'item_description' => $line->purchaseOrderLine?->item_description ?: $line->item_description,
+                            'received_quantity' => $qty,
+                            'unit_price' => $unitPrice,
+                            'total_amount' => $line->total_amount !== null ? (float) $line->total_amount : round($qty * $unitPrice, 2),
+                        ];
+                    })->values(),
+                ] : null,
+                'scn' => $scn ? [
+                    'id' => $scn->id,
+                    'scn_number' => $scn->scn_number,
+                    'notification_date' => $scn->notification_date?->toDateString(),
+                    'status' => $scn->status,
+                    'subject' => $scn->subject,
                 ] : null,
                 'po' => $po ? [
                     'id' => $po->id,
@@ -363,7 +395,18 @@ class ReportsDashboardController extends Controller
                     'total_amount' => (float) $po->total_amount,
                     'status' => $po->status,
                     'terms' => $po->terms,
+                    'vendor' => $po->vendor,
                     'lines' => $po->lines,
+                ] : null,
+                'contract' => $contract ? [
+                    'id' => $contract->id,
+                    'contract_number' => $contract->contract_number,
+                    'title' => $contract->title,
+                    'start_date' => $contract->start_date?->toDateString(),
+                    'end_date' => $contract->end_date?->toDateString(),
+                    'total_value' => (float) $contract->total_value,
+                    'status' => $contract->status,
+                    'vendor' => $contract->vendor,
                 ] : null,
                 'pr' => $pr ? [
                     'id' => $pr->id,
@@ -374,6 +417,7 @@ class ReportsDashboardController extends Controller
                     'justification' => $pr->justification,
                     'status' => $pr->status,
                     'total_amount' => (float) $pr->total_amount,
+                    'lines' => $pr->lines,
                 ] : null,
                 'budget' => [
                     'project' => $pr?->project,

@@ -82,4 +82,9 @@ class SupplierInvoice extends Model
     {
         return $this->belongsTo(\App\Models\Accounting\Journal::class, 'journal_id');
     }
+
+    public function resolveRouteBindingQuery($query, $value, $field = null)
+    {
+        return parent::resolveRouteBindingQuery($query, $value, $field)->withoutGlobalScope('fiscal_year_context');
+    }
 }

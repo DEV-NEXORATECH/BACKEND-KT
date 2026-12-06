@@ -173,7 +173,23 @@ class AccountsPayableController extends Controller
             throw ValidationException::withMessages(['account' => 'COA liability/AP belum tersedia.']);
         }
 
-        $invoice = DB::transaction(function () use ($supplierInvoice, $apAccount) {
+        $supplierInvoice->loadMissing([
+            'lines.purchaseOrderLine.budgetLine.glAccount',
+            'purchaseOrder.purchaseRequest.project.grantAgreement',
+            'contract.purchaseRequest.project.grantAgreement',
+            'purchaseRequest.project.grantAgreement',
+        ]);
+        $sourcePr = $supplierInvoice->purchaseOrder?->purchaseRequest
+            ?? $supplierInvoice->contract?->purchaseRequest
+            ?? $supplierInvoice->purchaseRequest;
+        $projectId = $sourcePr?->project_id ?? $supplierInvoice->contract?->project_id;
+        $donorId = $sourcePr?->project?->grantAgreement?->donor_id ?? $supplierInvoice->contract?->donor_id;
+        $programId = $sourcePr?->project?->program_id;
+        $purchaseRequestId = $supplierInvoice->purchase_request_id
+            ?? $supplierInvoice->purchaseOrder?->purchase_request_id
+            ?? $supplierInvoice->contract?->purchase_request_id;
+
+        $invoice = DB::transaction(function () use ($supplierInvoice, $apAccount, $projectId, $donorId, $programId, $purchaseRequestId) {
             $journal = Journal::create([
                 'fiscal_year_id' => $supplierInvoice->fiscal_year_id,
                 'journal_number' => 'AP-'.now()->format('YmdHis').'-'.random_int(100, 999),
@@ -187,30 +203,63 @@ class AccountsPayableController extends Controller
                 'source_type' => 'supplier_invoice', 'source_id' => $supplierInvoice->id,
             ]);
 
-            foreach ($supplierInvoice->lines as $line) {
-                $expenseAccount = ($supplierInvoice->coa_id ? ChartOfAccount::find($supplierInvoice->coa_id) : null)
-                    ?? $line->purchaseOrderLine?->budgetLine?->glAccount
-                    ?? ChartOfAccount::query()->where('account_type', 'expense')->where('is_header', false)->first();
-                if (! $expenseAccount) {
+            $totalDebit = 0.0;
+            $fallbackExpense = ($supplierInvoice->coa_id ? ChartOfAccount::where('is_header', false)->find($supplierInvoice->coa_id) : null)
+                ?? ChartOfAccount::query()->where('account_type', 'expense')->where('is_header', false)->first();
+
+            if ($supplierInvoice->lines->isNotEmpty()) {
+                foreach ($supplierInvoice->lines as $line) {
+                    $expenseAccount = ($supplierInvoice->coa_id ? ChartOfAccount::where('is_header', false)->find($supplierInvoice->coa_id) : null)
+                        ?? $line->purchaseOrderLine?->budgetLine?->glAccount
+                        ?? $fallbackExpense;
+                    if (! $expenseAccount) {
+                        throw ValidationException::withMessages(['account' => 'COA expense belum tersedia.']);
+                    }
+                    $lineDebit = round((float) $line->total_amount, 2);
+                    $totalDebit += $lineDebit;
+                    $journal->lines()->create([
+                        'account_id' => $expenseAccount->id,
+                        'project_id' => $projectId,
+                        'donor_id' => $donorId,
+                        'program_id' => $programId,
+                        'budget_line_id' => $line->purchaseOrderLine?->budget_line_id,
+                        'line_description' => $line->item_description,
+                        'debit' => $lineDebit,
+                        'credit' => 0,
+                        'line_order' => $line->id,
+                    ]);
+                }
+            } else {
+                if (! $fallbackExpense) {
                     throw ValidationException::withMessages(['account' => 'COA expense belum tersedia.']);
                 }
+                $totalDebit = round((float) $supplierInvoice->total_amount, 2);
                 $journal->lines()->create([
-                    'account_id' => $expenseAccount->id,
-                    'project_id' => $supplierInvoice->purchaseOrder?->purchaseRequest?->project_id,
-                    'donor_id' => $supplierInvoice->purchaseOrder?->purchaseRequest?->project?->grantAgreement?->donor_id,
-                    'program_id' => $supplierInvoice->purchaseOrder?->purchaseRequest?->project?->program_id,
-                    'budget_line_id' => $line->purchaseOrderLine?->budget_line_id,
-                    'line_description' => $line->item_description,
-                    'debit' => $line->total_amount,
+                    'account_id' => $fallbackExpense->id,
+                    'project_id' => $projectId,
+                    'donor_id' => $donorId,
+                    'program_id' => $programId,
+                    'budget_line_id' => null,
+                    'line_description' => 'Expense '.$supplierInvoice->invoice_number,
+                    'debit' => $totalDebit,
                     'credit' => 0,
-                    'line_order' => $line->id,
+                    'line_order' => 1,
                 ]);
             }
+
+            $creditAmount = round((float) $supplierInvoice->total_amount, 2);
+            if (abs(round($totalDebit, 2) - $creditAmount) >= 0.01) {
+                throw ValidationException::withMessages(['total_amount' => 'Total baris invoice tidak seimbang dengan total AP invoice.']);
+            }
+
             $journal->lines()->create([
                 'account_id' => $apAccount->id,
+                'project_id' => $projectId,
+                'donor_id' => $donorId,
+                'program_id' => $programId,
                 'line_description' => 'Accounts payable '.$supplierInvoice->invoice_number,
                 'debit' => 0,
-                'credit' => $supplierInvoice->total_amount,
+                'credit' => $creditAmount,
                 'line_order' => 999,
             ]);
 
@@ -249,7 +298,6 @@ class AccountsPayableController extends Controller
 
             // Budget is now consumed by actual expense; convert and release the
             // source PR commitment to prevent double counting in available budget.
-            $purchaseRequestId = $supplierInvoice->purchaseOrder?->purchase_request_id;
             if ($purchaseRequestId) {
                 app(\App\Services\Budget\BudgetMonitoringService::class)
                     ->releaseForSource(
@@ -260,7 +308,7 @@ class AccountsPayableController extends Controller
                     );
             }
 
-            return $supplierInvoice->fresh(['vendor:id,code,name,npwp', 'tax:id,code,name,tax_type,rate_percent', 'purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'lines']);
+            return $supplierInvoice->fresh(['vendor:id,code,name,npwp', 'tax:id,code,name,tax_type,rate_percent', 'purchaseOrder:id,po_number', 'contract:id,contract_number,title', 'goodsReceipt:id,grn_number', 'lines']);
         });
 
         return response()->json(['success' => true, 'message' => 'Supplier invoice berhasil diposting ke AP.', 'data' => $this->formatInvoice($invoice)]);
@@ -295,8 +343,19 @@ class AccountsPayableController extends Controller
             throw ValidationException::withMessages(['amount' => 'Payment melebihi outstanding AP.']);
         }
 
-        $bank = BankAccount::findOrFail($data['bank_account_id']);
-        $paymentProjectId = $supplierInvoice->purchaseOrder?->purchaseRequest?->project_id;
+        $supplierInvoice->loadMissing([
+            'purchaseOrder.purchaseRequest.project.grantAgreement',
+            'contract.purchaseRequest.project.grantAgreement',
+            'purchaseRequest.project.grantAgreement',
+        ]);
+        $paySourcePr = $supplierInvoice->purchaseOrder?->purchaseRequest
+            ?? $supplierInvoice->contract?->purchaseRequest
+            ?? $supplierInvoice->purchaseRequest;
+        $paymentProjectId = $paySourcePr?->project_id ?? $supplierInvoice->contract?->project_id;
+        $paymentDonorId = $paySourcePr?->project?->grantAgreement?->donor_id ?? $supplierInvoice->contract?->donor_id;
+        $paymentProgramId = $paySourcePr?->project?->program_id;
+
+        $bank = BankAccount::withoutGlobalScope('fiscal_year_context')->findOrFail($data['bank_account_id']);
         $bankGlAccountId = $bank->resolveGlAccountId($paymentProjectId, $data['payment_date'], $supplierInvoice->fiscal_year_id);
         if (! $bankGlAccountId) {
             throw ValidationException::withMessages(['bank_account_id' => 'Bank account belum memiliki GL account.']);
@@ -306,7 +365,7 @@ class AccountsPayableController extends Controller
             throw ValidationException::withMessages(['account' => 'COA liability/AP belum tersedia.']);
         }
 
-        $payment = DB::transaction(function () use ($supplierInvoice, $data, $bank, $bankGlAccountId, $apAccount) {
+        $payment = DB::transaction(function () use ($supplierInvoice, $data, $bank, $bankGlAccountId, $apAccount, $paymentProjectId, $paymentDonorId, $paymentProgramId) {
             $invoiceRate = max((float) ($supplierInvoice->exchange_rate ?: 1), 0.000001);
             $paymentRate = max((float) ($data['exchange_rate'] ?? $invoiceRate), 0.000001);
             $functionalAmount = round((float) $data['amount'] * $paymentRate, 2);
@@ -330,7 +389,7 @@ class AccountsPayableController extends Controller
                 'rate_source' => 'payment_snapshot',
                 'fx_gain_loss' => $fxGainLoss,
             ]);
-            $lineContext = ['project_id' => $supplierInvoice->purchaseOrder?->purchaseRequest?->project_id, 'donor_id' => $supplierInvoice->purchaseOrder?->purchaseRequest?->project?->grantAgreement?->donor_id, 'program_id' => $supplierInvoice->purchaseOrder?->purchaseRequest?->project?->program_id];
+            $lineContext = ['project_id' => $paymentProjectId, 'donor_id' => $paymentDonorId, 'program_id' => $paymentProgramId];
             $journal->lines()->create(array_merge(['account_id' => $apAccount->id, 'line_description' => 'AP payment at invoice rate', 'debit' => $invoiceFunctionalAmount, 'credit' => 0, 'line_order' => 1], $lineContext));
             $journal->lines()->create(array_merge(['account_id' => $bankGlAccountId, 'line_description' => 'Bank payment', 'debit' => 0, 'credit' => $functionalAmount, 'line_order' => 2], $lineContext));
             if (abs($fxGainLoss) >= 0.01 && $fxAccount) {
@@ -343,7 +402,7 @@ class AccountsPayableController extends Controller
                 'supplier_invoice_id' => $supplierInvoice->id,
                 'vendor_id' => $supplierInvoice->vendor_id,
                 'bank_account_id' => $bank->id,
-                'project_id' => $supplierInvoice->purchaseOrder?->purchaseRequest?->project_id,
+                'project_id' => $paymentProjectId,
                 'payment_method_id' => $data['payment_method_id'] ?? null,
                 'payment_date' => $data['payment_date'],
                 'amount' => $data['amount'],
@@ -362,7 +421,7 @@ class AccountsPayableController extends Controller
             BankTransaction::create([
                 'fiscal_year_id' => $supplierInvoice->fiscal_year_id,
                 'bank_account_id' => $bank->id,
-                'project_id' => $supplierInvoice->purchaseOrder?->purchaseRequest?->project_id,
+                'project_id' => $paymentProjectId,
                 'payment_id' => $payment->id,
                 'journal_id' => $journal->id,
                 'transaction_date' => $data['payment_date'],

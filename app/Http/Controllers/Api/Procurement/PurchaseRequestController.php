@@ -167,7 +167,7 @@ class PurchaseRequestController extends Controller
             $payload['vendor_ids'] = [];
         }
 
-        $purchaseRequest = DB::transaction(function () use ($payload, $request) {
+        $purchaseRequest = DB::transaction(function () use ($payload, $request, $workflow) {
             $lines = $payload['lines'];
             unset($payload['lines']);
 
@@ -179,26 +179,26 @@ class PurchaseRequestController extends Controller
             ]);
 
             $this->syncLines($purchaseRequest, $lines);
+            $purchaseRequest->load($this->with);
+
+            // A saved PR is immediately submitted; the requester still cannot approve their own PR.
+            $workflowRequesterId = $purchaseRequest->requester_id
+                ?: $purchaseRequest->created_by
+                ?: $request->user()->id;
+            $run = $workflow->start('procurement', $purchaseRequest, (float) $purchaseRequest->total_amount, $workflowRequesterId);
+            if (! $run) {
+                throw ValidationException::withMessages([
+                    'approval' => 'Approval Matrix belum menghasilkan workflow untuk Purchase Request ini.',
+                ]);
+            }
+            $purchaseRequest->forceFill([
+                'status' => 'submitted',
+                'submitted_by' => $request->user()->id,
+                'submitted_at' => now(),
+            ])->save();
 
             return $purchaseRequest->load($this->with);
         });
-
-        // A saved PR is immediately submitted; the requester still cannot approve their own PR.
-        $workflowRequesterId = $purchaseRequest->requester_id
-            ?: $purchaseRequest->created_by
-            ?: $request->user()->id;
-        $run = $workflow->start('procurement', $purchaseRequest, (float) $purchaseRequest->total_amount, $workflowRequesterId);
-        if (! $run) {
-            throw ValidationException::withMessages([
-                'approval' => 'Approval Matrix belum menghasilkan workflow untuk Purchase Request ini.',
-            ]);
-        }
-        $purchaseRequest->forceFill([
-            'status' => 'submitted',
-            'submitted_by' => $request->user()->id,
-            'submitted_at' => now(),
-        ])->save();
-        $purchaseRequest->load($this->with);
 
         return response()->json([
             'success' => true,
@@ -226,6 +226,12 @@ class PurchaseRequestController extends Controller
         $this->authorizeScope($request, $purchaseRequest);
 
         $isProcurement = $this->isProcurementStaff($request);
+
+        if (in_array($purchaseRequest->status, ['cancelled', 'rejected'], true)) {
+            throw ValidationException::withMessages([
+                'status' => 'Purchase request yang sudah dibatalkan atau ditolak tidak dapat diubah.',
+            ]);
+        }
 
         // Hanya draft yang dapat diedit oleh requester biasa, sedangkan procurement staff dapat memperbarui data PR (misal menetapkan vendor)
         if ($purchaseRequest->status !== 'draft' && ! $isProcurement) {
@@ -462,20 +468,33 @@ class PurchaseRequestController extends Controller
                 ->get();
             $purchaseOrderIds = $purchaseOrders->pluck('id')->all();
 
+            $contracts = $purchaseRequest->contracts()->withoutGlobalScope('fiscal_year_context')->get();
+            $contractIds = $contracts->pluck('id')->all();
+
             $goodsReceipts = collect();
-            if ($purchaseOrderIds) {
-                $goodsReceipts = GoodsReceipt::query()
-                    ->whereIn('purchase_order_id', $purchaseOrderIds)
+            if ($purchaseOrderIds || $contractIds) {
+                $goodsReceipts = GoodsReceipt::withoutGlobalScope('fiscal_year_context')
+                    ->where(function ($query) use ($purchaseOrderIds, $contractIds) {
+                        if ($purchaseOrderIds) {
+                            $query->whereIn('purchase_order_id', $purchaseOrderIds);
+                        }
+                        if ($contractIds) {
+                            $query->orWhereIn('contract_id', $contractIds);
+                        }
+                    })
                     ->where('status', '!=', 'cancelled')
                     ->get();
             }
             $goodsReceiptIds = $goodsReceipts->pluck('id')->all();
 
-            $supplierInvoices = SupplierInvoice::query()
-                ->where(function ($query) use ($purchaseRequest, $purchaseOrderIds, $goodsReceiptIds) {
+            $supplierInvoices = SupplierInvoice::withoutGlobalScope('fiscal_year_context')
+                ->where(function ($query) use ($purchaseRequest, $purchaseOrderIds, $contractIds, $goodsReceiptIds) {
                     $query->where('purchase_request_id', $purchaseRequest->id);
                     if ($purchaseOrderIds) {
                         $query->orWhereIn('purchase_order_id', $purchaseOrderIds);
+                    }
+                    if ($contractIds) {
+                        $query->orWhereIn('contract_id', $contractIds);
                     }
                     if ($goodsReceiptIds) {
                         $query->orWhereIn('goods_receipt_id', $goodsReceiptIds);
@@ -496,24 +515,33 @@ class PurchaseRequestController extends Controller
             $purchaseRequest->waivers()
                 ->where('status', '!=', 'cancelled')
                 ->update(['status' => 'cancelled']);
-            SupplierContractNotification::query()
-                ->where(function ($query) use ($purchaseRequest, $purchaseOrderIds) {
+            SupplierContractNotification::withoutGlobalScope('fiscal_year_context')
+                ->where(function ($query) use ($purchaseRequest, $purchaseOrderIds, $contractIds) {
                     $query->where('purchase_request_id', $purchaseRequest->id);
                     if ($purchaseOrderIds) {
                         $query->orWhereIn('purchase_order_id', $purchaseOrderIds);
+                    }
+                    if ($contractIds) {
+                        $query->orWhereIn('contract_id', $contractIds);
                     }
                 })
                 ->where('status', '!=', 'cancelled')
                 ->update(['status' => 'cancelled']);
             $supplierInvoiceIds = $supplierInvoices->pluck('id')->all();
             if ($supplierInvoiceIds) {
-                SupplierInvoice::query()->whereIn('id', $supplierInvoiceIds)->update(['status' => 'cancelled']);
+                SupplierInvoice::withoutGlobalScope('fiscal_year_context')->whereIn('id', $supplierInvoiceIds)->update(['status' => 'cancelled']);
             }
             if ($goodsReceiptIds) {
-                GoodsReceipt::query()->whereIn('id', $goodsReceiptIds)->update(['status' => 'cancelled']);
+                GoodsReceipt::withoutGlobalScope('fiscal_year_context')->whereIn('id', $goodsReceiptIds)->update(['status' => 'cancelled']);
             }
             if ($purchaseOrderIds) {
-                PurchaseOrder::query()->whereIn('id', $purchaseOrderIds)->update(['status' => 'cancelled']);
+                PurchaseOrder::withoutGlobalScope('fiscal_year_context')->whereIn('id', $purchaseOrderIds)->update(['status' => 'cancelled']);
+            }
+            if ($contractIds) {
+                \App\Models\Procurement\Contract::withoutGlobalScope('fiscal_year_context')
+                    ->whereIn('id', $contractIds)
+                    ->whereNotIn('status', ['terminated'])
+                    ->update(['status' => 'terminated']);
             }
             $purchaseRequest->rfqs()
                 ->where('status', '!=', 'cancelled')
@@ -717,9 +745,14 @@ class PurchaseRequestController extends Controller
 
     private function authorizeScope(Request $request, PurchaseRequest $purchaseRequest): void
     {
-        if (! $this->canAccessAll($request) && (int) $purchaseRequest->requester_id !== (int) $request->user()->id) {
-            abort(Response::HTTP_FORBIDDEN, 'Tidak boleh mengakses purchase request user lain.');
+        if ($this->canAccessAll($request) || (int) $purchaseRequest->requester_id === (int) $request->user()->id) {
+            return;
         }
+        $progress = app(ApprovalWorkflowService::class)->progressFor('procurement', $purchaseRequest, $request->user());
+        if (($progress['can_approve'] ?? false) === true) {
+            return;
+        }
+        abort(Response::HTTP_FORBIDDEN, 'Tidak boleh mengakses purchase request user lain.');
     }
 
     private function syncLines(PurchaseRequest $purchaseRequest, array $lines): void
@@ -767,6 +800,7 @@ class PurchaseRequestController extends Controller
         $datePrefix = 'PR-' . now()->format('Ymd') . '-';
 
         $latest = PurchaseRequest::withoutGlobalScope('fiscal_year_context')
+            ->withTrashed()
             ->where('pr_number', 'LIKE', $datePrefix . '%')
             ->orderByDesc('id')
             ->value('pr_number');
@@ -778,7 +812,7 @@ class PurchaseRequestController extends Controller
 
         $candidate = $datePrefix . str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
 
-        while (PurchaseRequest::withoutGlobalScope('fiscal_year_context')->where('pr_number', $candidate)->exists()) {
+        while (PurchaseRequest::withoutGlobalScope('fiscal_year_context')->withTrashed()->where('pr_number', $candidate)->exists()) {
             $nextSeq++;
             $candidate = $datePrefix . str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
         }

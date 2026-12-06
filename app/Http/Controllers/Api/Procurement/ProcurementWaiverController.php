@@ -129,32 +129,36 @@ class ProcurementWaiverController extends Controller
             'verified_title' => ['nullable', 'string', 'max:120'],
             'verified_date' => ['nullable', 'date'],
             'remarks' => ['nullable', 'string'],
-            'status' => ['nullable', 'string', 'in:pending,approved,rejected'],
         ])->validate();
 
         if (empty($data['waiver_number'])) {
-            $data['waiver_number'] = 'WVR-' . now()->format('Y') . '-' . str_pad((string) (ProcurementWaiver::withTrashed()->count() + 1), 3, '0', STR_PAD_LEFT);
+            $prefix = 'WVR-' . now()->format('Y') . '-';
+            $seq = ProcurementWaiver::withoutGlobalScopes()->withTrashed()->count() + 1;
+            $candidate = $prefix . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
+            while (ProcurementWaiver::withoutGlobalScopes()->withTrashed()->where('waiver_number', $candidate)->exists()) {
+                $seq++;
+                $candidate = $prefix . str_pad((string) $seq, 3, '0', STR_PAD_LEFT);
+            }
+            $data['waiver_number'] = $candidate;
         }
 
         if (empty($data['date'])) {
             $data['date'] = now()->toDateString();
         }
 
-        if (empty($data['status'])) {
-            $data['status'] = 'pending';
-        }
-
+        $data['status'] = 'pending';
         $data['created_by'] = $request->user()?->id;
 
         if (!empty($data['purchase_request_id'])) {
-            $purchaseRequest = PurchaseRequest::findOrFail($data['purchase_request_id']);
+            $purchaseRequest = PurchaseRequest::withoutGlobalScope('fiscal_year_context')->findOrFail($data['purchase_request_id']);
             if ($purchaseRequest->status !== 'approved') {
                 throw ValidationException::withMessages(['purchase_request_id' => 'Waiver hanya dapat dibuat dari PR approved.']);
             }
             if ($purchaseRequest->procurement_route && $purchaseRequest->procurement_route !== 'waiver') {
                 throw ValidationException::withMessages(['purchase_request_id' => 'PR ini sudah menggunakan jalur procurement lain.']);
             }
-            $existingWaiver = ProcurementWaiver::query()
+            $existingWaiver = ProcurementWaiver::withoutGlobalScopes()
+                ->whereNull('deleted_at')
                 ->where('purchase_request_id', $purchaseRequest->id)
                 ->whereIn('status', ['pending', 'approved', 'completed'])
                 ->latest('id')
@@ -164,10 +168,12 @@ class ProcurementWaiverController extends Controller
                     'purchase_request_id' => "Waiver {$existingWaiver->waiver_number} untuk PR ini sudah tersedia.",
                 ]);
             }
+            $data['fiscal_year_id'] = $data['fiscal_year_id'] ?? $purchaseRequest->fiscal_year_id;
             $purchaseRequest->update(['procurement_route' => 'waiver']);
         }
 
         $waiver = ProcurementWaiver::create($data);
+        app(ApprovalWorkflowService::class)->start('waiver', $waiver, (float) $waiver->total_amount, $waiver->created_by ?: $request->user()?->id);
         $result = $waiver->load($this->with)->toArray();
         $result['amount'] = (float) $waiver->total_amount;
         $result['pr_id'] = $waiver->purchase_request_id;
@@ -182,6 +188,10 @@ class ProcurementWaiverController extends Controller
 
     public function update(Request $request, ProcurementWaiver $waiver): JsonResponse
     {
+        if ($waiver->status !== 'pending') {
+            throw ValidationException::withMessages(['status' => 'Waiver hanya dapat diubah saat berstatus pending.']);
+        }
+
         $input = $request->all();
         if (isset($input['pr_id']) && !isset($input['purchase_request_id'])) {
             $input['purchase_request_id'] = $input['pr_id'];
@@ -218,7 +228,6 @@ class ProcurementWaiverController extends Controller
             'verified_title' => ['nullable', 'string', 'max:120'],
             'verified_date' => ['nullable', 'date'],
             'remarks' => ['nullable', 'string'],
-            'status' => ['nullable', 'string', 'in:pending,approved,rejected'],
         ])->validate();
 
         $waiver->update($data);
@@ -247,16 +256,20 @@ class ProcurementWaiverController extends Controller
 
     public function approve(Request $request, ProcurementWaiver $waiver, ApprovalWorkflowService $workflow): JsonResponse
     {
-        $run = $workflow->start('waiver', $waiver, (float) $waiver->total_amount, $request->user()?->id);
-        if ($run) {
-            $approval = $workflow->approve('waiver', $waiver, $request->user(), $request->input('notes'));
-            if (! $approval['completed']) {
-                return response()->json([
-                    'success' => true,
-                    'message' => "Waiver approval tahap selesai. Menunggu approver level {$approval['next_level']}.",
-                    'data' => $waiver->fresh($this->with),
-                ]);
-            }
+        if ($waiver->status !== 'pending') {
+            throw ValidationException::withMessages(['status' => 'Hanya waiver berstatus pending yang dapat disetujui.']);
+        }
+        $progress = $workflow->progressFor('waiver', $waiver, $request->user());
+        if (($progress['requires_approval'] ?? false) && ($progress['status'] ?? null) === 'not_started') {
+            $workflow->start('waiver', $waiver, (float) $waiver->total_amount, $waiver->created_by ?: $request->user()?->id);
+        }
+        $approval = $workflow->approve('waiver', $waiver, $request->user(), $request->input('notes'));
+        if ($approval['managed'] && ! $approval['completed']) {
+            return response()->json([
+                'success' => true,
+                'message' => "Waiver approval tahap selesai. Menunggu approver level {$approval['next_level']}.",
+                'data' => $waiver->fresh($this->with),
+            ]);
         }
         $waiver->update([
             'status' => 'approved',
@@ -278,11 +291,29 @@ class ProcurementWaiverController extends Controller
 
     public function reject(Request $request, ProcurementWaiver $waiver, ApprovalWorkflowService $workflow): JsonResponse
     {
+        if ($waiver->status !== 'pending') {
+            throw ValidationException::withMessages(['status' => 'Hanya waiver berstatus pending yang dapat ditolak.']);
+        }
         $workflow->reject('waiver', $waiver, $request->user(), $request->input('notes') ?: 'Waiver ditolak.');
         $waiver->update([
             'status' => 'rejected',
             'notes' => $request->input('notes'),
         ]);
+
+        if ($waiver->purchase_request_id) {
+            $hasOtherActiveWaiver = ProcurementWaiver::withoutGlobalScopes()
+                ->whereNull('deleted_at')
+                ->where('purchase_request_id', $waiver->purchase_request_id)
+                ->where('id', '!=', $waiver->id)
+                ->whereIn('status', ['pending', 'approved', 'completed'])
+                ->exists();
+            if (! $hasOtherActiveWaiver) {
+                $pr = PurchaseRequest::withoutGlobalScope('fiscal_year_context')->find($waiver->purchase_request_id);
+                if ($pr && $pr->procurement_route === 'waiver') {
+                    $pr->update(['procurement_route' => null]);
+                }
+            }
+        }
 
         $result = $waiver->fresh($this->with)->toArray();
         $result['amount'] = (float) $waiver->total_amount;

@@ -269,7 +269,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('purchase-orders/{purchaseOrder}', [ProcurementFulfillmentController::class, 'updatePurchaseOrder'])->middleware('permission:procurement.po.create');
         Route::post('purchase-orders/{purchaseOrder}/cancel', [ProcurementFulfillmentController::class, 'cancelPurchaseOrder'])->middleware('permission:procurement.po.approve');
         Route::post('purchase-requests/{purchaseRequest}/purchase-orders', [ProcurementFulfillmentController::class, 'createPoFromPr'])->middleware('permission:procurement.po.create');
-        Route::post('purchase-orders/{purchaseOrder}/submit', [ProcurementFulfillmentController::class, 'submitPo'])->middleware('permission:procurement.po.approve');
+        Route::post('purchase-orders/{purchaseOrder}/submit', [ProcurementFulfillmentController::class, 'submitPo'])->middleware('permission:procurement.po.create');
         Route::post('purchase-orders/{purchaseOrder}/approve', [ProcurementFulfillmentController::class, 'approvePo'])->middleware('permission:procurement.po.approve');
         Route::get('purchase-orders/{purchaseOrder}/amendments', [ProcurementFulfillmentController::class, 'amendments'])->middleware('permission:procurement.po.view');
         Route::post('purchase-orders/{purchaseOrder}/amendments', [ProcurementFulfillmentController::class, 'createAmendment'])->middleware('permission:procurement.po.create');
@@ -292,7 +292,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('purchase-requests/{purchaseRequest}/cba', [AdvancedProcurementController::class, 'createCbaFromPurchaseRequest'])->middleware('permission:procurement.cba.create');
         Route::put('cba/{cba}/panelists', [AdvancedProcurementController::class, 'updatePanelistAssignments'])->middleware('permission:procurement.cba.create');
         Route::put('cba/{cba}/panelist-scores', [AdvancedProcurementController::class, 'savePanelistScores'])->middleware('permission:procurement.cba.view');
-        Route::post('cba/{cba}/submit', [AdvancedProcurementController::class, 'submitCba'])->middleware('permission:procurement.cba.approve');
+        Route::post('cba/{cba}/submit', [AdvancedProcurementController::class, 'submitCba'])->middleware('permission:procurement.cba.create');
         Route::post('cba/{cba}/approve', [AdvancedProcurementController::class, 'approveCba'])->middleware('permission:procurement.cba.approve');
         Route::post('cba/{cba}/purchase-orders', [AdvancedProcurementController::class, 'createPoFromCba'])->middleware('permission:procurement.po.create');
         Route::post('rfqs/{rfq}/purchase-orders', [AdvancedProcurementController::class, 'createPoFromRfq'])->middleware('permission:procurement.po.create');
@@ -300,7 +300,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('scns/{supplierContractNotification}', [SupplierContractNotificationController::class, 'show'])->middleware('permission:procurement.pr.view');
         Route::put('scns/{supplierContractNotification}', [SupplierContractNotificationController::class, 'update'])->middleware('permission:procurement.pr.create');
         Route::post('scns', [SupplierContractNotificationController::class, 'store'])->middleware('permission:procurement.pr.create');
-        Route::post('scns/{supplierContractNotification}/submit', [SupplierContractNotificationController::class, 'submit'])->middleware('permission:procurement.pr.approve');
+        Route::post('scns/{supplierContractNotification}/submit', [SupplierContractNotificationController::class, 'submit'])->middleware('permission:procurement.pr.create');
         Route::post('scns/{supplierContractNotification}/issue', [SupplierContractNotificationController::class, 'issue'])->middleware('permission:procurement.pr.approve');
         Route::post('scns/{supplierContractNotification}/cancel', [SupplierContractNotificationController::class, 'cancel'])->middleware('permission:procurement.pr.approve');
 

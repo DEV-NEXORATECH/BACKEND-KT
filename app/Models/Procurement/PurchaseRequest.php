@@ -169,6 +169,11 @@ class PurchaseRequest extends Model
         return $this->belongsTo(User::class, 'submitted_by');
     }
 
+    public function resolveRouteBindingQuery($query, $value, $field = null)
+    {
+        return parent::resolveRouteBindingQuery($query, $value, $field)->withoutGlobalScope('fiscal_year_context');
+    }
+
     public function approvedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'approved_by');

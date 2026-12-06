@@ -260,10 +260,16 @@ class ProcurementThresholdPolicyTest extends TestCase
         Sanctum::actingAs($ctx['approver']);
         $this->postJson("/api/v1/procurement/purchase-requests/{$prId}/approve")->assertOk();
 
-        // Create RFQ inviting 2 vendors
-        $rfqId = $this->postJson("/api/v1/procurement/purchase-requests/{$prId}/rfqs", [
+        // Tier 2 Single Quote blocks inviting > 1 vendor on RFQ creation
+        $this->postJson("/api/v1/procurement/purchase-requests/{$prId}/rfqs", [
             'rfq_date' => '2026-06-10',
             'vendor_ids' => [$ctx['vendors'][0]->id, $ctx['vendors'][1]->id],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['vendor_ids']);
+
+        // Create RFQ inviting 1 vendor (Single Quote)
+        $rfqId = $this->postJson("/api/v1/procurement/purchase-requests/{$prId}/rfqs", [
+            'rfq_date' => '2026-06-10',
+            'vendor_ids' => [$ctx['vendors'][0]->id],
         ])->assertCreated()->json('data.id');
 
         // 1st quotation succeeds (winning quote: Rp 7.000.000 vs PR estimate 8.000.000 => variance -1.000.000)
@@ -277,7 +283,7 @@ class ProcurementThresholdPolicyTest extends TestCase
 
         // 2nd quotation on Tier 2 Single Quote MUST be blocked
         $this->post("/api/v1/procurement/rfqs/{$rfqId}/quotations", [
-            'vendor_id' => $ctx['vendors'][1]->id,
+            'vendor_id' => $ctx['vendors'][0]->id,
             'quotation_number' => 'Q-T2-02',
             'quotation_date' => '2026-06-11',
             'total_amount' => 7500000,
@@ -453,5 +459,89 @@ class ProcurementThresholdPolicyTest extends TestCase
         ], 5000000.00);
         $this->assertEquals(2500000.00, $equalSplit[0]['total_amount']);
         $this->assertEquals(2500000.00, $equalSplit[1]['total_amount']);
+    }
+
+    public function test_procurement_audit_regression_fixes(): void
+    {
+        $ctx = $this->seedProcurementActor();
+        Sanctum::actingAs($ctx['approver']);
+
+        // 1. PO search endpoint must not crash with Unknown column 'description'
+        $this->getJson('/api/v1/procurement/purchase-orders?search=PO-TEST')->assertOk();
+
+        // 2. Contract store cannot bypass approval via status injection
+        $contractRes = $this->postJson('/api/v1/procurement/contracts', [
+            'contract_type' => 'procurement',
+            'title' => 'Pengadaan Perangkat Lapangan',
+            'vendor_id' => $ctx['vendors'][0]->id,
+            'vendor_name' => $ctx['vendors'][0]->name,
+            'project_id' => $ctx['project']->id,
+            'project_name' => $ctx['project']->name,
+            'start_date' => '2026-06-10',
+            'end_date' => '2026-06-30',
+            'total_value' => 12000000,
+            'payment_method' => 'ebt',
+            'status' => 'active',
+        ])->assertCreated();
+        $contractRes->assertJsonPath('data.status', 'draft');
+        $contractId = $contractRes->json('data.id');
+
+        // Activate contract -> create GRN -> complete contract -> 3-way match auto-detects Contract GRN
+        $this->postJson("/api/v1/procurement/contracts/{$contractId}/activate")->assertOk();
+        $this->postJson("/api/v1/procurement/contracts/{$contractId}/goods-receipts", [
+            'receipt_date' => '2026-06-15',
+            'acceptable_for_payment' => true,
+            'lines' => [[
+                'item_description' => 'Perangkat Lapangan',
+                'unit' => 'Lot',
+                'received_quantity' => 1,
+                'unit_price' => 12000000,
+            ]],
+        ])->assertCreated();
+
+        $completeRes = $this->postJson("/api/v1/procurement/contracts/{$contractId}/completed")->assertOk();
+        $apInvoiceId = $completeRes->json('ap_invoice_id');
+        $this->assertNotNull($apInvoiceId);
+
+        // Auto-created AP invoice from Contract::completed() MUST have line items (no unbalanced GL!)
+        $invoice = SupplierInvoice::with('lines')->findOrFail($apInvoiceId);
+        $this->assertCount(1, $invoice->lines);
+
+        // 3-Way Match on Contract invoice must find Contract GRN automatically -> matched
+        $this->postJson("/api/v1/procurement/supplier-invoices/{$apInvoiceId}/three-way-match")
+            ->assertOk()
+            ->assertJsonPath('data.match_status', 'matched');
+
+        // 3. Waiver store ignores status=approved injection, and rejecting waiver releases PR procurement_route
+        Sanctum::actingAs($ctx['requester']);
+        $prId = $this->postJson('/api/v1/procurement/purchase-requests', [
+            'request_date' => '2026-06-10',
+            'project_id' => $ctx['project']->id,
+            'lines' => [[
+                'budget_line_id' => $ctx['budgetLine']->id,
+                'item_type' => 'goods',
+                'item_description' => 'Alat Survey Khusus',
+                'quantity' => 1,
+                'unit_price' => 15000000,
+            ]],
+        ])->assertCreated()->json('data.id');
+
+        Sanctum::actingAs($ctx['approver']);
+        $this->postJson("/api/v1/procurement/purchase-requests/{$prId}/approve")->assertOk();
+
+        Sanctum::actingAs($ctx['requester']);
+        $waiverRes = $this->postJson('/api/v1/procurement/waivers', [
+            'pr_id' => $prId,
+            'total_amount' => 15000000,
+            'description' => 'Sole source waiver test',
+            'justification' => 'Only one certified supplier available for specialized survey device.',
+            'status' => 'approved',
+        ])->assertCreated();
+        $waiverRes->assertJsonPath('data.status', 'pending');
+        $waiverId = $waiverRes->json('data.id');
+
+        Sanctum::actingAs($ctx['approver']);
+        $this->postJson("/api/v1/procurement/waivers/{$waiverId}/reject", ['notes' => 'Perlu tender biasa'])->assertOk();
+        $this->assertNull(\App\Models\Procurement\PurchaseRequest::find($prId)->procurement_route);
     }
 }

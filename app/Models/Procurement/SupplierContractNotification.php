@@ -14,4 +14,5 @@ class SupplierContractNotification extends Model
     public function purchaseRequest() { return $this->belongsTo(PurchaseRequest::class); }
     public function purchaseOrder() { return $this->belongsTo(PurchaseOrder::class); }
     public function contract() { return $this->belongsTo(Contract::class, 'contract_id'); }
+    public function resolveRouteBindingQuery($query, $value, $field = null) { return parent::resolveRouteBindingQuery($query, $value, $field)->withoutGlobalScope('fiscal_year_context'); }
 }

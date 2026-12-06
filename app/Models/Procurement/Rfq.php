@@ -52,4 +52,9 @@ class Rfq extends Model
     public function vendors(): BelongsToMany { return $this->belongsToMany(Vendor::class, 'rfq_vendors')->withPivot('status')->withTimestamps(); }
     public function quotations(): HasMany { return $this->hasMany(VendorQuotation::class, 'rfq_id'); }
     public function cba(): HasOne { return $this->hasOne(ComparativeBidAnalysis::class, 'rfq_id'); }
+
+    public function resolveRouteBindingQuery($query, $value, $field = null)
+    {
+        return parent::resolveRouteBindingQuery($query, $value, $field)->withoutGlobalScope('fiscal_year_context');
+    }
 }

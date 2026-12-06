@@ -243,8 +243,9 @@ class ApprovalCenterController extends Controller
         // 4. CBA (Comparative Bid Analysis)
         if (! $moduleFilter || $moduleFilter === 'cba') {
             if ($user->hasAnyPermission(['procurement.cba.approve'])) {
-                $cbas = ComparativeBidAnalysis::with(['rfq', 'selectedVendor'])
-                    ->where('status', 'submitted')
+                $cbas = ComparativeBidAnalysis::with(['rfq', 'selectedVendor', 'selectedQuotation'])
+                    ->where('status', 'draft')
+                    ->whereNotNull('selected_quotation_id')
                     ->latest('id')
                     ->get()
                     ->map(fn (ComparativeBidAnalysis $cba) => [
@@ -252,9 +253,9 @@ class ApprovalCenterController extends Controller
                         'module' => 'cba',
                         'module_label' => 'Comparative Bid Analysis',
                         'reference_number' => $cba->cba_number,
-                        'request_date' => $cba->cba_date?->toDateString(),
+                        'request_date' => $cba->analysis_date?->toDateString() ?? $cba->created_at?->toDateString(),
                         'title_summary' => 'Analisis Perbandingan Penawaran Vendor',
-                        'amount' => (float) $cba->selected_amount,
+                        'amount' => (float) ($cba->selectedQuotation?->total_amount ?? 0),
                         'currency' => 'IDR',
                         'requester_name' => 'Procurement Team',
                         'department_name' => null,
@@ -269,7 +270,7 @@ class ApprovalCenterController extends Controller
         // 5. Supplier Contract Notification (SCN)
         if (! $moduleFilter || $moduleFilter === 'scn') {
             if ($user->hasAnyPermission(['procurement.pr.approve'])) {
-                $scns = SupplierContractNotification::with(['vendor'])
+                $scns = SupplierContractNotification::with(['vendor', 'purchaseOrder.lines', 'contract'])
                     ->whereIn('status', ['draft', 'submitted'])
                     ->latest('id')
                     ->get()
@@ -278,9 +279,9 @@ class ApprovalCenterController extends Controller
                         'module' => 'scn',
                         'module_label' => 'Supplier Contract Notification',
                         'reference_number' => $scn->scn_number,
-                        'request_date' => $scn->issued_date?->toDateString() ?? $scn->created_at?->toDateString(),
+                        'request_date' => $scn->notification_date?->toDateString() ?? $scn->created_at?->toDateString(),
                         'title_summary' => 'Pemberitahuan Kontrak Vendor: '.($scn->vendor?->name ?? '-'),
-                        'amount' => (float) $scn->contract_value,
+                        'amount' => (float) ($scn->purchaseOrder?->total_amount ?? $scn->contract?->total_value ?? 0),
                         'currency' => 'IDR',
                         'requester_name' => 'Procurement Specialist',
                         'department_name' => null,
@@ -324,7 +325,8 @@ class ApprovalCenterController extends Controller
                 $invoices = SupplierInvoice::with(['vendor'])
                     // Draft/unmatched invoices must go through 3-way match and
                     // submit first; listing them here makes Approve fail later.
-                    ->whereIn('status', ['unposted', 'matched'])
+                    ->whereIn('status', ['draft', 'unposted', 'matched'])
+                    ->whereIn('match_status', ['matched', 'partial_match'])
                     ->whereExists(function ($query) {
                         $query->select(DB::raw(1))
                             ->from('approval_workflow_runs')
@@ -678,7 +680,7 @@ class ApprovalCenterController extends Controller
             'action' => ['required', 'string', 'in:approve,reject'],
             'notes' => ['nullable', 'string', 'max:500'],
             'items' => ['required', 'array', 'min:1'],
-            'items.*.module' => ['required', 'string', 'in:expense,pr,po,cba,scn,journal,ap,ar,timesheet,asset,asset_disposal,tax_transaction,bank_reconciliation,settlement,period_closing,budget_reallocation,payment'],
+            'items.*.module' => ['required', 'string', 'in:expense,pr,po,cba,scn,waiver,journal,ap,ar,timesheet,asset,asset_disposal,tax_transaction,bank_reconciliation,settlement,period_closing,budget_reallocation,payment'],
             'items.*.id' => ['required', 'integer'],
         ]);
 

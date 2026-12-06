@@ -158,6 +158,11 @@ class PurchaseOrder extends Model
         return number_format((float) $this->lines->sum('total_amount') + (float) $this->other_tax + (float) $this->other_charges, 2, '.', '');
     }
 
+    public function resolveRouteBindingQuery($query, $value, $field = null)
+    {
+        return parent::resolveRouteBindingQuery($query, $value, $field)->withoutGlobalScope('fiscal_year_context');
+    }
+
     public function getSubtotalAmountAttribute(): string
     {
         return number_format((float) $this->lines->sum('total_amount'), 2, '.', '');

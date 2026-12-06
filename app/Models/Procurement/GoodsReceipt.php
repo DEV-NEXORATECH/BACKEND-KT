@@ -42,4 +42,9 @@ class GoodsReceipt extends Model
     {
         return $this->hasMany(GoodsReceiptLine::class);
     }
+
+    public function resolveRouteBindingQuery($query, $value, $field = null)
+    {
+        return parent::resolveRouteBindingQuery($query, $value, $field)->withoutGlobalScope('fiscal_year_context');
+    }
 }
