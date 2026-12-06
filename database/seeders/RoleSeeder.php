@@ -308,6 +308,9 @@ class RoleSeeder extends Seeder
             'Procurement' => [
                 'procurement', 'procurement-dashboard', 'procurement-purchase-request', 'procurement-rfq', 'procurement-cba', 'procurement-vendors', 'procurement-purchase-orders', 'procurement-contracts', 'procurement-scn', 'procurement-goods-receipts', 'procurement-supplier-invoices', 'procurement-waivers',
             ],
+            'Procurement Panelist' => [
+                'procurement', 'procurement-cba',
+            ],
             'Taxes' => [
                 'taxes', 'taxes-dashboard', 'taxes-setup', 'taxes-transactions', 'taxes-pph', 'taxes-vat', 'taxes-ebupot', 'taxes-efaktur', 'taxes-calendar', 'taxes-reports', 'tax-calculator',
             ],
@@ -413,6 +416,14 @@ class RoleSeeder extends Seeder
                 ],
                 'email' => 'procurement@kaoemtelapak.test',
                 'user_name' => 'Procurement Officer',
+            ],
+            [
+                'name' => 'Procurement Panelist',
+                'slug' => 'procurement-panelist',
+                'menu_names' => ['Dashboard', 'Procurement Panelist'],
+                'permissions' => ['dashboard.view', 'master-data.view', 'procurement.cba.view'],
+                'email' => null,
+                'user_name' => null,
             ],
             [
                 'name' => 'Program / Project Staff',

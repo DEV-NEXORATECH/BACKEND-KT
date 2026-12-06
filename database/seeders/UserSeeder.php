@@ -86,13 +86,13 @@ class UserSeeder extends Seeder
                 'name' => 'Kwee Viena Lestari Tanjung',
                 'email' => 'viena.tanjung@kaoemtelapak.org',
                 'password' => 'S3mpur#05',
-                'role_slug' => 'program-project-staff', // Peran Akses: Sr. Campaigner
+                'role_slug' => 'procurement-panelist', // Peran Akses: Panelis CBA
             ],
             [
                 'name' => 'Veni O Siregar',
                 'email' => 'veni.siregar@kaoemtelapak.org',
                 'password' => 'S3mpur#05',
-                'role_slug' => 'program-project-staff', // Peran Akses: Sr. Campaigner
+                'role_slug' => 'procurement-panelist', // Peran Akses: Panelis CBA
             ],
             [
                 'name' => 'Sarah Megumi',
@@ -146,7 +146,7 @@ class UserSeeder extends Seeder
                 'name' => 'Munip',
                 'email' => 'munip@kaoemtelapak.org',
                 'password' => 'S3mpur#05',
-                'role_slug' => 'administration-hr', // Peran Akses: Senior Administrative Officer
+                'role_slug' => 'procurement-panelist', // Peran Akses: Panelis CBA
             ],
             [
                 'name' => 'Renaldi Sastra Kusumah Aji',
