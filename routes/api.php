@@ -159,16 +159,16 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/v1/reports/fx-adjustments', [ReportsDashboardController::class, 'fxAdjustments'])->middleware('permission:reports.view');
     Route::get('/v1/reports/forecast', [ReportsDashboardController::class, 'forecast'])->middleware('permission:reports.view');
     Route::get('/v1/reports/forecast/rules', [ReportsDashboardController::class, 'forecastRules'])->middleware('permission:reports.view');
-    Route::put('/v1/reports/forecast/rules', [ReportsDashboardController::class, 'storeForecastRules'])->middleware('permission:reports.view');
+    Route::put('/v1/reports/forecast/rules', [ReportsDashboardController::class, 'storeForecastRules'])->middleware('permission:reports.manage');
     Route::get('/v1/reports/forecast/entries', [ReportsDashboardController::class, 'forecastEntries'])->middleware('permission:reports.view');
-    Route::post('/v1/reports/forecast/entries', [ReportsDashboardController::class, 'storeForecastEntry'])->middleware('permission:reports.view');
+    Route::post('/v1/reports/forecast/entries', [ReportsDashboardController::class, 'storeForecastEntry'])->middleware('permission:reports.manage');
     Route::get('/v1/reports/custom/options', [CustomReportController::class, 'options'])->middleware('permission:reports.view');
     Route::post('/v1/reports/custom', [CustomReportController::class, 'build'])->middleware('permission:reports.view');
     Route::post('/v1/reports/custom/export', [CustomReportController::class, 'export'])->middleware('permission:reports.export');
     Route::get('/v1/reports/custom/saved', [SavedReportController::class, 'index'])->middleware('permission:reports.view');
-    Route::post('/v1/reports/custom/saved', [SavedReportController::class, 'store'])->middleware('permission:reports.view');
-    Route::delete('/v1/reports/custom/saved/{savedReport}', [SavedReportController::class, 'destroy'])->middleware('permission:reports.view');
-    Route::post('/v1/automation/run', [AutomationController::class, 'run'])->middleware('permission:reports.view');
+    Route::post('/v1/reports/custom/saved', [SavedReportController::class, 'store'])->middleware('permission:reports.manage');
+    Route::delete('/v1/reports/custom/saved/{savedReport}', [SavedReportController::class, 'destroy'])->middleware('permission:reports.manage');
+    Route::post('/v1/automation/run', [AutomationController::class, 'run'])->middleware('permission:reports.manage');
     Route::get('/v1/donors/dashboard', [ReportsDashboardController::class, 'donorDashboard'])->middleware('permission:reports.view');
     Route::get('/v1/reports/donor-grant', [ReportsDashboardController::class, 'donorDashboard'])->middleware('permission:reports.view');
     Route::get('/v1/reports/grant-reporting', [ReportsDashboardController::class, 'grantReporting'])->middleware('permission:reports.view');
@@ -288,7 +288,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('rfqs/{rfq}/cba', [AdvancedProcurementController::class, 'createCba'])->middleware('permission:procurement.cba.create');
         Route::post('purchase-requests/{purchaseRequest}/cba', [AdvancedProcurementController::class, 'createCbaFromPurchaseRequest'])->middleware('permission:procurement.cba.create');
         Route::put('cba/{cba}/panelists', [AdvancedProcurementController::class, 'updatePanelistAssignments'])->middleware('permission:procurement.cba.create');
-        Route::put('cba/{cba}/panelist-scores', [AdvancedProcurementController::class, 'savePanelistScores'])->middleware('permission:procurement.cba.view');
+        Route::put('cba/{cba}/panelist-scores', [AdvancedProcurementController::class, 'savePanelistScores'])->middleware('permission:procurement.cba.score');
         Route::post('cba/{cba}/submit', [AdvancedProcurementController::class, 'submitCba'])->middleware('permission:procurement.cba.approve');
         Route::post('cba/{cba}/approve', [AdvancedProcurementController::class, 'approveCba'])->middleware('permission:procurement.cba.approve');
         Route::post('cba/{cba}/purchase-orders', [AdvancedProcurementController::class, 'createPoFromCba'])->middleware('permission:procurement.po.create');
@@ -345,11 +345,11 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('payments', [AccountsPayableController::class, 'payments'])->middleware('permission:payments.view');
         Route::get('bank-transactions', [AccountsPayableController::class, 'bankTransactions'])->middleware('permission:banking.view');
         Route::get('bank-transactions/exceptions', [AccountsPayableController::class, 'bankExceptions'])->middleware('permission:banking.view');
-        Route::post('bank-transactions/import', [AccountsPayableController::class, 'importBankTransactions'])->middleware('permission:banking.view');
-        Route::post('bank-transactions/{bankTransaction}/auto-match', [AccountsPayableController::class, 'autoMatchBankTransaction'])->middleware('permission:banking.view');
-        Route::post('bank-transactions/{bankTransaction}/match', [AccountsPayableController::class, 'matchBankTransaction'])->middleware('permission:banking.view');
-        Route::post('bank-transactions/{bankTransaction}/reconcile', [AccountsPayableController::class, 'reconcileBankTransaction'])->middleware('permission:banking.view');
-        Route::post('bank-transactions/{bankTransaction}/unmatch', [AccountsPayableController::class, 'unmatchBankTransaction'])->middleware('permission:banking.view');
+        Route::post('bank-transactions/import', [AccountsPayableController::class, 'importBankTransactions'])->middleware('permission:banking.manage');
+        Route::post('bank-transactions/{bankTransaction}/auto-match', [AccountsPayableController::class, 'autoMatchBankTransaction'])->middleware('permission:banking.manage');
+        Route::post('bank-transactions/{bankTransaction}/match', [AccountsPayableController::class, 'matchBankTransaction'])->middleware('permission:banking.manage');
+        Route::post('bank-transactions/{bankTransaction}/reconcile', [AccountsPayableController::class, 'reconcileBankTransaction'])->middleware('permission:banking.manage');
+        Route::post('bank-transactions/{bankTransaction}/unmatch', [AccountsPayableController::class, 'unmatchBankTransaction'])->middleware('permission:banking.manage');
     });
 
     Route::prefix('v1/tax')->group(function () {
@@ -362,7 +362,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('report', [TaxTransactionController::class, 'report'])->middleware('permission:tax.view');
         Route::get('calendar', [TaxTransactionController::class, 'calendar'])->middleware('permission:tax.view');
         Route::get('calendar/reminders', [TaxTransactionController::class, 'reminders'])->middleware('permission:tax.view');
-        Route::post('calendar/reminders', [TaxTransactionController::class, 'toggleReminder'])->middleware('permission:tax.view');
+        Route::post('calendar/reminders', [TaxTransactionController::class, 'toggleReminder'])->middleware('permission:tax.manage');
     });
 
     Route::prefix('v1/timesheets')->group(function () {
@@ -384,7 +384,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('fixed-assets/import', [FixedAssetController::class, 'import'])->middleware('permission:asset.create');
         Route::put('fixed-assets/{fixedAsset}', [FixedAssetController::class, 'update'])->middleware('permission:asset.create');
         Route::post('fixed-assets/bulk-depreciate', [FixedAssetController::class, 'bulkDepreciate'])->middleware('permission:asset.depreciate');
-        Route::post('fixed-assets/stock-opname', [FixedAssetController::class, 'stockOpname'])->middleware('permission:asset.view');
+        Route::post('fixed-assets/stock-opname', [FixedAssetController::class, 'stockOpname'])->middleware('permission:asset.create');
         Route::post('fixed-assets/{fixedAsset}/submit-capitalization', [FixedAssetController::class, 'submitCapitalization'])->middleware('permission:asset.capitalize');
         Route::post('fixed-assets/{fixedAsset}/capitalize', [FixedAssetController::class, 'capitalize'])->middleware('permission:asset.capitalize');
         Route::post('fixed-assets/{fixedAsset}/depreciate', [FixedAssetController::class, 'depreciate'])->middleware('permission:asset.depreciate');

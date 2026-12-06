@@ -9,6 +9,14 @@ use Illuminate\Http\Request;
 
 class RoleMenuController extends Controller
 {
+    private const PROTECTED_ROLE_SLUGS = [
+        'super-admin',
+        'super_admin',
+        'superadmin',
+        'admin-system-owner',
+        'system-owner',
+    ];
+
     public function index(): JsonResponse
     {
         return response()->json([
@@ -56,6 +64,8 @@ class RoleMenuController extends Controller
 
     public function sync(Request $request, Role $role): JsonResponse
     {
+        $this->ensureRoleIsManageable($role);
+
         $data = $request->validate([
             'menu_ids' => ['present', 'array'],
             'menu_ids.*' => ['integer', 'exists:menus,id'],
@@ -70,6 +80,8 @@ class RoleMenuController extends Controller
 
     public function syncPermissions(Request $request, Role $role): JsonResponse
     {
+        $this->ensureRoleIsManageable($role);
+
         $data = $request->validate([
             'permission_ids' => ['present', 'array'],
             'permission_ids.*' => ['integer', 'exists:permissions,id'],
@@ -80,5 +92,14 @@ class RoleMenuController extends Controller
         return response()->json([
             'message' => 'Permission role berhasil diperbarui.',
         ]);
+    }
+
+    private function ensureRoleIsManageable(Role $role): void
+    {
+        abort_unless(
+            ! in_array($role->slug, self::PROTECTED_ROLE_SLUGS, true),
+            403,
+            'Protected system roles cannot be changed.',
+        );
     }
 }

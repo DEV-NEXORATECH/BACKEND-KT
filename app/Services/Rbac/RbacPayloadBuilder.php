@@ -9,7 +9,7 @@ class RbacPayloadBuilder
 {
     public function build(User $user): array
     {
-        $user->loadMissing([
+        $user->load([
             'role.permissions',
             'employee:id,email',
             'role.menus' => fn ($query) => $query

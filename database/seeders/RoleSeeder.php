@@ -25,6 +25,8 @@ class RoleSeeder extends Seeder
             ['name' => 'Approve expenses', 'slug' => 'expenses.approve'],
             ['name' => 'View accounting', 'slug' => 'accounting.view'],
             ['name' => 'View reports', 'slug' => 'reports.view'],
+            ['name' => 'Manage reports', 'slug' => 'reports.manage'],
+            ['name' => 'Export reports', 'slug' => 'reports.export'],
             ['name' => 'Manage administration', 'slug' => 'administration.manage'],
             ['name' => 'View master menu', 'slug' => 'master-menu.view'],
             ['name' => 'Manage master menu', 'slug' => 'master-menu.manage'],
@@ -51,10 +53,16 @@ class RoleSeeder extends Seeder
             ['name' => 'Review journal', 'slug' => 'accounting.journal.review'],
             ['name' => 'Post journal', 'slug' => 'accounting.journal.post'],
             ['name' => 'Reverse journal', 'slug' => 'accounting.journal.reverse'],
+            ['name' => 'View prepaid expenses', 'slug' => 'accounting.prepaid.view'],
+            ['name' => 'Create prepaid expenses', 'slug' => 'accounting.prepaid.create'],
+            ['name' => 'Update prepaid expenses', 'slug' => 'accounting.prepaid.update'],
+            ['name' => 'Delete prepaid expenses', 'slug' => 'accounting.prepaid.delete'],
             ['name' => 'View tax', 'slug' => 'tax.view'],
             ['name' => 'Manage tax', 'slug' => 'tax.manage'],
             ['name' => 'View budget', 'slug' => 'budget.view'],
             ['name' => 'Manage budget', 'slug' => 'budget.manage'],
+            ['name' => 'Update budget', 'slug' => 'budget.update'],
+            ['name' => 'Approve budget', 'slug' => 'budget.approve'],
             ['name' => 'Validate budget', 'slug' => 'budget.validate'],
             ['name' => 'View procurement PR', 'slug' => 'procurement.pr.view'],
             ['name' => 'Create procurement PR', 'slug' => 'procurement.pr.create'],
@@ -67,6 +75,7 @@ class RoleSeeder extends Seeder
             ['name' => 'View CBA', 'slug' => 'procurement.cba.view'],
             ['name' => 'Create CBA', 'slug' => 'procurement.cba.create'],
             ['name' => 'Approve CBA', 'slug' => 'procurement.cba.approve'],
+            ['name' => 'Submit CBA panelist scores', 'slug' => 'procurement.cba.score'],
             ['name' => 'View purchase orders', 'slug' => 'procurement.po.view'],
             ['name' => 'Create purchase orders', 'slug' => 'procurement.po.create'],
             ['name' => 'Approve purchase orders', 'slug' => 'procurement.po.approve'],
@@ -84,9 +93,11 @@ class RoleSeeder extends Seeder
             ['name' => 'Receive AR payment', 'slug' => 'ar.receive'],
             ['name' => 'View payments', 'slug' => 'payments.view'],
             ['name' => 'View banking', 'slug' => 'banking.view'],
+            ['name' => 'Manage banking', 'slug' => 'banking.manage'],
             ['name' => 'View expense', 'slug' => 'expense.view'],
             ['name' => 'Create expense', 'slug' => 'expense.create'],
             ['name' => 'Submit expense', 'slug' => 'expense.submit'],
+            ['name' => 'Verify expense', 'slug' => 'expense.verify'],
             ['name' => 'Approve expense', 'slug' => 'expense.approve'],
             ['name' => 'Post expense', 'slug' => 'expense.post'],
             ['name' => 'Pay expense', 'slug' => 'expense.pay'],
@@ -520,11 +531,15 @@ class RoleSeeder extends Seeder
             }
 
             $menuIds = Menu::whereIn('slug', array_unique($assignedSlugs))->pluck('id')->all();
-            $role->menus()->sync($menuIds);
-
-            // Sync Permissions
             $permIds = Permission::whereIn('slug', $def['permissions'])->pluck('id')->all();
-            $role->permissions()->sync($permIds);
+
+            // Role access is editable from the Role Permissions screen. Keep
+            // db:seed safe to run during deployments by applying the defaults
+            // only when a role is created for the first time.
+            if ($role->wasRecentlyCreated) {
+                $role->menus()->sync($menuIds);
+                $role->permissions()->sync($permIds);
+            }
 
             // Seed / Update Demo User
             if (!empty($def['email'])) {
@@ -554,9 +569,17 @@ class RoleSeeder extends Seeder
         foreach ($aliasMap as $legacySlug => $targetSlug) {
             $targetRole = Role::where('slug', $targetSlug)->first();
             if ($targetRole) {
-                $legacyRole = Role::firstOrCreate(['slug' => $legacySlug], ['name' => strtoupper(str_replace('-', ' ', $legacySlug))]);
-                $legacyRole->menus()->sync($targetRole->menus()->pluck('menus.id'));
-                $legacyRole->permissions()->sync($targetRole->permissions()->pluck('permissions.id'));
+                $legacyRole = Role::firstOrCreate(
+                    ['slug' => $legacySlug],
+                    ['name' => strtoupper(str_replace('-', ' ', $legacySlug))],
+                );
+
+                // Do not overwrite legacy-role access if an administrator has
+                // customized it through the UI either.
+                if ($legacyRole->wasRecentlyCreated) {
+                    $legacyRole->menus()->sync($targetRole->menus()->pluck('menus.id'));
+                    $legacyRole->permissions()->sync($targetRole->permissions()->pluck('permissions.id'));
+                }
             }
         }
     }
