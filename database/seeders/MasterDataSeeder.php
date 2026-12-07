@@ -1775,5 +1775,7 @@ class MasterDataSeeder extends Seeder
             'action_url' => '/accounting/tax',
             'created_at' => now()->subDay(),
         ]);
+
+        $this->call(ClientExpenseMasterSeeder::class);
     }
 }

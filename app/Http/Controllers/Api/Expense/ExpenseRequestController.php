@@ -16,6 +16,7 @@ use App\Models\AuditLog;
 use App\Models\ApprovalWorkflowRun;
 use App\Models\Master\ChartOfAccount;
 use App\Models\Master\BudgetLine;
+use App\Models\Master\Donor;
 use App\Models\Master\ExpenseCategory;
 use App\Models\Master\FiscalYear;
 use App\Models\Master\HolidayCalendar;
@@ -35,6 +36,107 @@ use Symfony\Component\HttpFoundation\Response;
 class ExpenseRequestController extends Controller
 {
     private array $with = ['requester.employee', 'verifiedBy.employee', 'approvedBy.employee', 'payments', 'fiscalYear:id,year,name', 'donor:id,code,name', 'secondDonor:id,code,name', 'grantAgreement', 'program:id,code,name', 'secondProgram:id,code,name', 'project:id,code,name', 'department:id,code,name', 'fundingSource:id,code,name', 'documentType:id,code,name', 'tax:id,code,name', 'parentExpenseRequest:id,request_number,total_amount,paid_amount,settlement_due_date', 'fundings.donor:id,code,name', 'fundings.program:id,code,name', 'fundings.budgetLine:id,line_code,description,gl_account_id,activity_id,sub_output_code,budget_category_id,project_id,grant_agreement_id', 'fundings.budgetLine.grantAgreement:id,donor_id', 'fundings.budgetLine.activity:id,project_id,code,name,target_output', 'fundings.budgetLine.budgetCategory:id,code,name', 'fundings.budgetLine.glAccount:id,code,name', 'lines.expenseCategory:id,code,name,default_gl_account_id', 'lines.budgetLine:id,line_code,description,gl_account_id,activity_id,sub_output_code,budget_category_id,project_id,grant_agreement_id', 'lines.budgetLine.grantAgreement:id,donor_id', 'lines.budgetLine.activity:id,project_id,code,name,target_output', 'lines.budgetLine.budgetCategory:id,code,name', 'lines.budgetLine.glAccount:id,code,name'];
+
+    public function paymentTypes(): JsonResponse
+    {
+        $types = [
+            [
+                'code' => 'settlement_advance',
+                'value' => 'settlement_advance',
+                'label' => 'Settlement Advance',
+                'description' => 'Settle an existing Cash Advance with actual expenses and supporting evidence.',
+                'requires_activity_dates' => false,
+                'requires_parent_advance' => true,
+            ],
+            [
+                'code' => 'cash_advance',
+                'value' => 'cash_advance',
+                'label' => 'Cash Advance',
+                'description' => 'Request advance funds before an activity takes place.',
+                'requires_activity_dates' => true,
+                'requires_parent_advance' => false,
+            ],
+            [
+                'code' => 'supplier_payment',
+                'value' => 'supplier_payment',
+                'label' => 'Supplier Payment',
+                'description' => 'Pay a vendor or supplier based on invoice and terms of reference.',
+                'requires_activity_dates' => false,
+                'requires_parent_advance' => false,
+            ],
+            [
+                'code' => 'reimbursement',
+                'value' => 'reimbursement',
+                'label' => 'Staff Reimbursement',
+                'description' => 'Reimburse staff for out-of-pocket expenses already paid.',
+                'requires_activity_dates' => false,
+                'requires_parent_advance' => false,
+            ],
+            [
+                'code' => 'cash_received',
+                'value' => 'cash_received',
+                'label' => 'Cash Received',
+                'description' => 'Record incoming cash receipt or cash return.',
+                'requires_activity_dates' => false,
+                'requires_parent_advance' => false,
+            ],
+            [
+                'code' => 'cash_disbursement',
+                'value' => 'cash_disbursement',
+                'label' => 'Cash Disbursement',
+                'description' => 'Direct cash disbursement for approved program or operational needs.',
+                'requires_activity_dates' => false,
+                'requires_parent_advance' => false,
+            ],
+            [
+                'code' => 'loan',
+                'value' => 'loan',
+                'label' => 'Loan of the employee',
+                'description' => 'Employee loan request recorded against Employee Loan Receivable.',
+                'requires_activity_dates' => false,
+                'requires_parent_advance' => false,
+            ],
+        ];
+
+        return response()->json([
+            'success' => true,
+            'data' => $types,
+        ]);
+    }
+
+    public function quickCreateDonor(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'code' => ['required', 'string', 'max:30', 'unique:donors,code'],
+            'name' => ['required', 'string', 'max:150'],
+            'type' => ['nullable', 'string', 'max:50'],
+            'country' => ['nullable', 'string', 'max:100'],
+        ]);
+
+        $donor = Donor::withoutGlobalScope('fiscal_year_context')->create([
+            'code' => trim($data['code']),
+            'name' => trim($data['name']),
+            'type' => trim((string) ($data['type'] ?? 'Institutional')) ?: 'Institutional',
+            'country' => ! empty($data['country']) ? trim($data['country']) : null,
+            'fiscal_year_id' => null,
+            'status' => 'active',
+            'is_active' => true,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Donor berhasil ditambahkan.',
+            'data' => [
+                'id' => $donor->id,
+                'code' => $donor->code,
+                'name' => $donor->name,
+                'type' => $donor->type,
+                'country' => $donor->country,
+                'status' => $donor->status,
+                'is_active' => (bool) $donor->is_active,
+            ],
+        ], Response::HTTP_CREATED);
+    }
 
     public function index(Request $request): JsonResponse
     {
@@ -845,7 +947,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
             'tax_id' => ['nullable', 'integer', 'exists:taxes,id'],
             'attachments' => ['nullable', 'array'],
             'attachments.*' => ['string', 'max:255'],
-            'expense_type' => ['required', 'in:reimbursement,supplier_payment,loan,cash_advance,settlement_advance'],
+            'expense_type' => ['required', 'in:reimbursement,supplier_payment,loan,cash_advance,settlement_advance,cash_received,cash_disbursement'],
             'payment_type' => ['nullable', 'in:Transfer,Petty Cash,transfer,petty_cash'],
             'funding_mode' => ['nullable', 'in:solo,joint'],
             'request_date' => ['required', 'date'],
@@ -1072,6 +1174,8 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
             ],
             'loan' => ['loan_or_supporting_document' => $attachments->isNotEmpty()],
             'cash_advance' => ['activity_plan' => $has(['activity', 'plan', 'tor', 'terms', 'proposal'])],
+            'cash_received' => ['receipt_or_proof' => $attachments->isNotEmpty()],
+            'cash_disbursement' => ['disbursement_supporting_document' => $attachments->isNotEmpty()],
             'settlement_advance' => [
                 'settlement_evidence' => $has(['settlement', 'actual', 'realization', 'realisasi', 'receipt', 'nota', 'kwitansi']),
             ],
@@ -1086,7 +1190,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
         // A cash advance is submitted before the spend occurs. Its activity
         // plan is the required pre-disbursement evidence; receipts belong to
         // the later settlement report.
-        if ($expenseRequest->expense_type !== 'cash_advance'
+        if (! in_array($expenseRequest->expense_type, ['cash_advance', 'cash_received', 'cash_disbursement'], true)
             && $policies->requiresExpenseReceipt()
             && ! $has(['receipt', 'nota', 'kwitansi', 'invoice', 'faktur', 'proof'])) {
             throw ValidationException::withMessages(['attachments' => 'A receipt or invoice is required before submission.']);
@@ -1390,7 +1494,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
                     $currentExpense = ExpenseRequest::create([
                         'request_number' => $generatedReqNum,
                         'requester_id' => $request->user()->id,
-                        'expense_type' => in_array($expenseType, ['reimbursement', 'cash_advance', 'supplier_payment', 'loan']) ? $expenseType : 'reimbursement',
+                        'expense_type' => in_array($expenseType, ['reimbursement', 'cash_advance', 'supplier_payment', 'loan', 'settlement_advance', 'cash_received', 'cash_disbursement'], true) ? $expenseType : 'reimbursement',
                         'request_date' => $requestDate,
                         'description' => $description,
                         'project_id' => !empty($data['project_id']) ? (int) $data['project_id'] : null,

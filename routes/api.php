@@ -404,6 +404,8 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     Route::prefix('v1/expenses')->group(function () {
+        Route::get('payment-types', [ExpenseRequestController::class, 'paymentTypes'])->middleware('permission:expense.view');
+        Route::post('quick-donors', [ExpenseRequestController::class, 'quickCreateDonor'])->middleware('permission:expense.create');
         Route::get('template', [ExpenseRequestController::class, 'template'])->middleware('permission:expense.view');
         Route::post('import', [ExpenseRequestController::class, 'import'])->middleware('permission:expense.create');
         Route::get('requests/template', [ExpenseRequestController::class, 'template'])->middleware('permission:expense.view');

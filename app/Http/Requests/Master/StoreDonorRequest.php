@@ -17,6 +17,9 @@ class StoreDonorRequest extends FormRequest
         if (! $this->filled('type') && $this->filled('donor_type_id')) {
             $this->merge(['type' => DonorType::find($this->input('donor_type_id'))?->name]);
         }
+        if (! $this->filled('type')) {
+            $this->merge(['type' => 'Institutional']);
+        }
     }
 
     public function rules(): array
