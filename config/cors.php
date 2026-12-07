@@ -6,13 +6,19 @@ return [
     'allowed_methods' => ['*'],
 
     'allowed_origins' => array_values(array_unique(array_merge(
-        array_filter(array_map('trim', explode(',', env(
-            'CORS_ALLOWED_ORIGINS',
-            'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080'
-        )))),
-        // Keep the deployed web application allowed even when an old
+        array_filter(array_map(
+            static fn (string $origin): string => rtrim(trim($origin), '/'),
+            explode(',', env(
+                'CORS_ALLOWED_ORIGINS',
+                'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080'
+            ))
+        )),
+        // Keep the deployed web and PWA applications allowed even when an old
         // production .env value overrides the default list.
-        ['https://kaoemtelapak.nexora-technology.id']
+        [
+            'https://kaoemtelapak.nexora-technology.id',
+            'https://pwa-kt.nexora-technology.id',
+        ]
     ))),
 
     'allowed_origins_patterns' => [

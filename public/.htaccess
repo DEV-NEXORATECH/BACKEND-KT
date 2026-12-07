@@ -2,6 +2,8 @@
     # Reflect only approved origins; CORS cannot return a comma-separated list
     # when credentials are enabled.
     SetEnvIf Origin "^https://kaoemtelapak\.nexora-technology\.id$" CORS_ORIGIN=$0
+    SetEnvIf Origin "^https://pwa-kt\.nexora-technology\.id$" CORS_ORIGIN=$0
+    SetEnvIf Origin "^https://[a-z0-9-]+\.hostingersite\.com$" CORS_ORIGIN=$0
     SetEnvIf Origin "^http://localhost(:\d+)?$" CORS_ORIGIN=$0
     SetEnvIf Origin "^http://127\.0\.0\.1(:\d+)?$" CORS_ORIGIN=$0
     Header always set Access-Control-Allow-Origin "%{CORS_ORIGIN}e" env=CORS_ORIGIN
