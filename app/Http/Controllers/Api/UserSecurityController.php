@@ -66,12 +66,34 @@ class UserSecurityController extends Controller
                         ->orWhereHas('role', fn ($role) => $role->where('name', 'like', "%{$search}%"));
                 });
             })
-            ->when($request->filled('status') && $request->input('status') !== 'all', fn ($q) => $q->where('is_active', $request->input('status') === 'active'))
-            ->when($request->filled('worker_type') && $request->input('worker_type') !== 'all', fn ($q) => $q->where('worker_type', $request->input('worker_type')));
+            ->when($request->filled('status') && $request->input('status') !== 'all', function ($q) use ($request) {
+                if ($request->input('status') === 'active') {
+                    $q->where(fn ($scope) => $scope->where('is_active', true)->orWhereNull('is_active'));
+                } else {
+                    $q->where('is_active', false);
+                }
+            })
+            ->when($request->filled('worker_type') && $request->input('worker_type') !== 'all', function ($q) use ($request) {
+                $type = $request->input('worker_type');
+                if ($type === 'internal') {
+                    $q->where(fn ($scope) => $scope->where('worker_type', 'internal')->orWhereNull('worker_type')->orWhere('worker_type', ''));
+                } elseif ($type === 'external') {
+                    $q->whereIn('worker_type', ['external', 'consultant']);
+                } else {
+                    $q->where('worker_type', $type);
+                }
+            });
         $sort = $request->input('sort', 'name_asc');
         $sortColumn = in_array($sort, ['email_asc', 'email_desc'], true) ? 'email' : 'name';
-        $query->orderBy($sortColumn, str_ends_with($sort, '_desc') ? 'desc' : 'asc');
-        $paginator = $query->paginate(min(max((int) $request->input('per_page', 10), 1), 100), ['id','name','email','role_id','employee_id','worker_type','external_party_name','contract_reference','is_active','must_change_password']);
+        $query->orderBy($sortColumn, str_ends_with($sort, '_desc') ? 'desc' : 'asc')->orderBy('id', 'asc');
+        $perPage = min(max((int) $request->input('per_page', 10), 1), 100);
+        $page = max(1, (int) $request->input('page', 1));
+        $paginator = $query->paginate(
+            $perPage,
+            ['id','name','email','role_id','employee_id','worker_type','external_party_name','contract_reference','is_active','must_change_password'],
+            'page',
+            $page,
+        );
         return response()->json(['success' => true, 'data' => collect($paginator->items())->map(fn (User $user) => [
             'id' => $user->id,
             'name' => $user->name,

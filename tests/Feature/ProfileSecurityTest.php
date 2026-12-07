@@ -63,4 +63,59 @@ class ProfileSecurityTest extends TestCase
         $this->assertTrue(Hash::check('new-password-123', $user->fresh()->password));
         $this->assertSame('CHANGE_PASSWORD', AuditLog::query()->latest('id')->value('action'));
     }
+
+    public function test_users_endpoint_paginates_filters_and_searches_accurately(): void
+    {
+        $role = Role::create(['name' => 'Super Admin', 'slug' => 'super-admin']);
+        $perm = \App\Models\Permission::create(['name' => 'Manage users', 'slug' => 'user.manage']);
+        $role->permissions()->attach($perm->id);
+        $admin = User::factory()->create(['name' => 'AAA Admin', 'email' => 'aaa@kt.test', 'role_id' => $role->id, 'worker_type' => 'internal', 'is_active' => true]);
+
+        for ($i = 1; $i <= 12; $i++) {
+            User::factory()->create([
+                'name' => sprintf('User %02d', $i),
+                'email' => sprintf('user%02d@kt.test', $i),
+                'role_id' => $role->id,
+                'worker_type' => $i === 12 ? 'external' : 'internal',
+                'is_active' => $i !== 11,
+            ]);
+        }
+
+        $page1 = $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/users?page=1&per_page=10&sort=name_asc&status=all&worker_type=all')
+            ->assertOk()
+            ->assertJsonPath('meta.current_page', 1)
+            ->assertJsonPath('meta.total', 13)
+            ->assertJsonPath('meta.last_page', 2)
+            ->json('data');
+
+        $page2 = $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/users?page=2&per_page=10&sort=name_asc&status=all&worker_type=all')
+            ->assertOk()
+            ->assertJsonPath('meta.current_page', 2)
+            ->assertJsonPath('meta.total', 13)
+            ->json('data');
+
+        $this->assertCount(10, $page1);
+        $this->assertCount(3, $page2);
+        $this->assertNotSame($page1[0]['id'], $page2[0]['id']);
+
+        $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/users?search=User%2012')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.name', 'User 12');
+
+        $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/users?status=inactive')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.name', 'User 11');
+
+        $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/users?worker_type=external')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.name', 'User 12');
+    }
 }
