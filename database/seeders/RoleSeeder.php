@@ -256,12 +256,9 @@ class RoleSeeder extends Seeder
                 ['title' => 'Audit Log', 'slug' => 'admin-audit-logs', 'path' => '/administration/audit-logs', 'sort_order' => 606],
             ]],
             ['title' => 'Settings', 'slug' => 'settings', 'path' => '/settings', 'icon' => 'settings', 'sort_order' => 70, 'children' => [
-                ['title' => 'Users', 'slug' => 'settings-users', 'path' => '/settings/users', 'sort_order' => 701],
-                ['title' => 'Roles & Permissions', 'slug' => 'settings-roles-permissions', 'path' => '/settings/roles-permissions', 'sort_order' => 702],
-                ['title' => 'Approval Workflow', 'slug' => 'settings-approval-workflow', 'path' => '/settings/approval-workflow', 'sort_order' => 703],
-                ['title' => 'System Settings', 'slug' => 'settings-system', 'path' => '/settings/system', 'sort_order' => 704],
-                ['title' => 'Integrations', 'slug' => 'settings-integrations', 'path' => '/settings/integrations', 'sort_order' => 705],
-                ['title' => 'Notifications', 'slug' => 'settings-notifications', 'path' => '/settings/notifications', 'sort_order' => 706],
+                ['title' => 'Users & Access', 'slug' => 'settings-users', 'path' => '/settings/users', 'sort_order' => 701],
+                ['title' => 'Approval Workflow', 'slug' => 'settings-approval-workflow', 'path' => '/settings/approval-workflow', 'sort_order' => 702],
+                ['title' => 'System Settings', 'slug' => 'settings-system', 'path' => '/settings/system', 'sort_order' => 703],
             ]],
         ];
 
@@ -332,7 +329,7 @@ class RoleSeeder extends Seeder
                 'reports', 'reports-financial', 'reports-budget', 'reports-donor-grant', 'reports-project', 'reports-procurement', 'reports-tax', 'reports-management', 'reports-general-ledger',
             ],
             'Settings' => [
-                'settings', 'settings-users', 'settings-roles-permissions', 'settings-approval-workflow', 'settings-system', 'settings-integrations', 'settings-notifications',
+                'settings', 'settings-users', 'settings-approval-workflow', 'settings-system',
             ],
         ];
 

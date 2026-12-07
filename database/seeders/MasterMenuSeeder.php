@@ -152,6 +152,25 @@ class MasterMenuSeeder extends Seeder
             ]);
         }
 
+        // Consolidate Settings into 3 canonical screens: Users & Access,
+        // Approval Workflow, and System Settings.
+        $settingsMenu = Menu::where('slug', 'settings')->first();
+        if ($settingsMenu) {
+            Menu::whereIn('slug', [
+                'settings-roles-permissions',
+                'settings-integrations',
+                'settings-notifications',
+            ])->update(['is_active' => false]);
+
+            foreach ([
+                ['slug' => 'settings-users', 'title' => 'Users & Access', 'path' => '/settings/users', 'sort_order' => 701],
+                ['slug' => 'settings-approval-workflow', 'title' => 'Approval Workflow', 'path' => '/settings/approval-workflow', 'sort_order' => 702],
+                ['slug' => 'settings-system', 'title' => 'System Settings', 'path' => '/settings/system', 'sort_order' => 703],
+            ] as $item) {
+                Menu::updateOrCreate(['slug' => $item['slug']], [...$item, 'parent_id' => $settingsMenu->id, 'is_active' => true]);
+            }
+        }
+
         $roles = Role::all();
         $menuIds = Menu::where('is_active', true)->pluck('id')->toArray();
         foreach ($roles as $role) {
