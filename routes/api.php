@@ -416,6 +416,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('requests/approval-preview', [ExpenseRequestController::class, 'approvalPreview'])->middleware('permission:expense.create');
         Route::post('requests', [ExpenseRequestController::class, 'store'])->middleware('permission:expense.create');
         Route::get('requests/{expenseRequest}', [ExpenseRequestController::class, 'show'])->middleware('permission:expense.view');
+        Route::put('requests/{expenseRequest}', [ExpenseRequestController::class, 'updateDraft'])->middleware('permission:expense.create');
         Route::delete('requests/{expenseRequest}', [ExpenseRequestController::class, 'destroy'])->middleware('permission:expense.create');
         Route::post('requests/{expenseRequest}/attachments', [ExpenseRequestController::class, 'uploadAttachment'])->middleware('permission:expense.create');
         Route::get('requests/{expenseRequest}/attachments/{index}', [ExpenseRequestController::class, 'downloadAttachment'])->middleware('permission:expense.view');

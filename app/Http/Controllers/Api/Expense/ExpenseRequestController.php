@@ -326,6 +326,58 @@ class ExpenseRequestController extends Controller
         return response()->json(['success' => true, 'message' => 'Expense request created successfully.', 'data' => $this->format($expense)], Response::HTTP_CREATED);
     }
 
+    public function updateDraft(Request $request, ExpenseRequest $expenseRequest): JsonResponse
+    {
+        if ((int) $expenseRequest->requester_id !== (int) $request->user()->id) {
+            abort(Response::HTTP_FORBIDDEN, 'You can only edit your own expense drafts.');
+        }
+
+        if ($expenseRequest->status !== 'draft') {
+            throw ValidationException::withMessages([
+                'status' => 'Only draft expense requests can be edited.',
+            ]);
+        }
+
+        $payload = $this->validatePayload($request);
+        $this->applyFinanceRules($payload);
+
+        $expense = DB::transaction(function () use ($payload, $request, $expenseRequest) {
+            $lines = $payload['lines'];
+            $fundings = $payload['funding_allocations'] ?? [];
+            unset(
+                $payload['lines'],
+                $payload['funding_allocations'],
+                $payload['request_number'],
+                $payload['external_request_id'],
+                $payload['requester_id'],
+                $payload['attachments'],
+            );
+
+            $expenseRequest->fill([...$payload, 'updated_by' => $request->user()->id])->save();
+            $expenseRequest->lines()->delete();
+            foreach ($lines as $index => $line) {
+                $expenseRequest->lines()->create([...$line, 'line_order' => $index + 1]);
+            }
+
+            $expenseRequest->fundings()->delete();
+            foreach ($fundings as $funding) {
+                $expenseRequest->fundings()->create([
+                    ...$funding,
+                    'currency_code' => $payload['currency_code'] ?? 'IDR',
+                    'exchange_rate' => $payload['exchange_rate'] ?? 1,
+                ]);
+            }
+
+            return $expenseRequest->fresh($this->with);
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Expense draft updated successfully.',
+            'data' => $this->format($expense),
+        ]);
+    }
+
     public function destroy(Request $request, ExpenseRequest $expenseRequest): JsonResponse
     {
         $this->authorizeScope($request, $expenseRequest);
