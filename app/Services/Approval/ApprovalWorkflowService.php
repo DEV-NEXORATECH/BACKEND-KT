@@ -107,6 +107,26 @@ class ApprovalWorkflowService
         return $this->eligibleMatricesFor($module, $entity, $amount)->isNotEmpty();
     }
 
+    public function previewFor(string $module, Model $entity, float $amount, ?User $viewer = null): array
+    {
+        $submittedBy = $entity->getAttribute('submitted_by')
+            ?: $entity->getAttribute('created_by')
+            ?: $viewer?->id;
+        $matrices = $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy);
+        $firstMatrix = $matrices->first();
+
+        return [
+            'status' => 'not_started',
+            'requires_approval' => $matrices->isNotEmpty(),
+            'configured_stages_count' => $matrices->count(),
+            'configured_stage' => $firstMatrix
+                ? ($firstMatrix->approver_title ?: ($firstMatrix->role?->name ?: 'Approval Level '.$firstMatrix->level))
+                : null,
+            'configured_approvers' => $firstMatrix ? $this->approversFor($firstMatrix, $entity, $module) : [],
+            'configured_steps' => $this->approvalChainSteps($matrices, $entity, $module),
+        ];
+    }
+
     /** @return array{managed: bool, completed: bool, next_level: int|null} */
     public function approve(string $module, Model $entity, User $user, ?string $notes = null): array
     {

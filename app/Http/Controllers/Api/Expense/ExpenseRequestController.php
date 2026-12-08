@@ -264,6 +264,34 @@ class ExpenseRequestController extends Controller
         ]]);
     }
 
+    public function approvalPreview(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'fiscal_year_id' => ['nullable', 'integer', 'exists:fiscal_years,id'],
+            'project_id' => ['nullable', 'integer', 'exists:projects,id'],
+            'donor_id' => ['nullable', 'integer', 'exists:donors,id'],
+            'department_id' => ['nullable', 'integer', 'exists:departments,id'],
+            'total_amount' => ['required', 'numeric', 'min:0'],
+        ]);
+
+        $expense = new ExpenseRequest();
+        $expense->setAttribute('fiscal_year_id', $data['fiscal_year_id'] ?? null);
+        $expense->setAttribute('project_id', $data['project_id'] ?? null);
+        $expense->setAttribute('donor_id', $data['donor_id'] ?? null);
+        $expense->setAttribute('department_id', $data['department_id'] ?? null);
+        $expense->setAttribute('requester_id', $request->user()->id);
+        $expense->setAttribute('created_by', $request->user()->id);
+
+        $progress = app(ApprovalWorkflowService::class)->previewFor(
+            'expense',
+            $expense,
+            (float) $data['total_amount'],
+            $request->user(),
+        );
+
+        return response()->json(['success' => true, 'data' => $progress], Response::HTTP_OK);
+    }
+
     public function store(Request $request): JsonResponse
     {
         $payload = $this->validatePayload($request);
