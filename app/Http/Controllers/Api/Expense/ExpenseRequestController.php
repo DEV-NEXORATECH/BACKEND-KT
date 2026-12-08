@@ -146,6 +146,7 @@ class ExpenseRequestController extends Controller
             ->when($request->filled('grant_agreement_id'), fn ($query) => $query->where('grant_agreement_id', $request->integer('grant_agreement_id')))
             ->when($request->filled('program_id'), fn ($query) => $query->where('program_id', $request->integer('program_id')))
             ->when($request->filled('project_id'), fn ($query) => $query->where('project_id', $request->integer('project_id')))
+            ->when($request->filled('fiscal_year_id'), fn ($query) => $query->where('fiscal_year_id', $request->integer('fiscal_year_id')))
             ->when($request->filled('status'), fn ($query) => $query->where('status', $request->query('status')))
             ->when($request->filled('status_in'), fn ($query) => $query->whereIn('status', array_filter(explode(',', (string) $request->query('status_in')))))
             ->when($request->filled('expense_type'), fn ($query) => $query->where('expense_type', $request->query('expense_type')))
