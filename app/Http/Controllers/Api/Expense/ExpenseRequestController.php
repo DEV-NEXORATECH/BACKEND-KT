@@ -490,7 +490,13 @@ class ExpenseRequestController extends Controller
         $extension = strtolower($file->getClientOriginalExtension());
         $filename = Str::uuid().'_'.Str::slug(pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME)).'.'.$extension;
         $path = $file->storeAs("expense-attachments/{$expenseRequest->id}", $filename, 'local');
-        $attachments = array_values(array_unique([...(array) $expenseRequest->attachments, $path]));
+        $prefix = "expense-attachments/{$expenseRequest->id}/";
+        $existingAttachments = collect((array) $expenseRequest->attachments)
+            ->filter(fn ($attachment) => is_string($attachment)
+                && str_starts_with($attachment, $prefix)
+                && Storage::disk('local')->exists($attachment))
+            ->values()->all();
+        $attachments = array_values(array_unique([...$existingAttachments, $path]));
         $expenseRequest->update(['attachments' => $attachments]);
 
         return response()->json(['success' => true, 'message' => 'Attachment uploaded successfully.', 'data' => $this->format($expenseRequest->fresh($this->with))], Response::HTTP_CREATED);
@@ -1423,7 +1429,14 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
             'funding_source' => $expense->fundingSource ? ['id' => $expense->fundingSource->id, 'code' => $expense->fundingSource->code, 'name' => $expense->fundingSource->name] : null,
             'document_type' => $expense->documentType ? ['id' => $expense->documentType->id, 'code' => $expense->documentType->code, 'name' => $expense->documentType->name] : null,
             'tax' => $expense->tax ? ['id' => $expense->tax->id, 'code' => $expense->tax->code, 'name' => $expense->tax->name] : null,
-            'attachments' => collect((array) ($expense->attachments ?? []))->map(function ($item, $index) use ($expense) {
+            'attachments' => collect((array) ($expense->attachments ?? []))
+                ->filter(function ($item) use ($expense) {
+                    $path = is_array($item) ? ($item['path'] ?? null) : $item;
+                    $prefix = "expense-attachments/{$expense->id}/";
+                    return is_string($path)
+                        && str_starts_with($path, $prefix)
+                        && Storage::disk('local')->exists($path);
+                })->values()->map(function ($item, $index) use ($expense) {
                 if (is_array($item)) {
                     return $item;
                 }

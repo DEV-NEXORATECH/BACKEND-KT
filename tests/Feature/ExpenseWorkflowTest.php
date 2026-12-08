@@ -91,6 +91,27 @@ class ExpenseWorkflowTest extends TestCase
             ->assertJsonPath('data.status', 'submitted');
     }
 
+    public function test_upload_replaces_client_filename_placeholders(): void
+    {
+        Storage::fake('local');
+        [$user, $budgetLine, $category] = $this->fixture();
+
+        $expenseId = $this->actingAs($user, 'sanctum')->postJson('/api/v1/expenses/requests', [
+            'expense_type' => 'reimbursement',
+            'request_date' => '2026-09-20',
+            'description' => 'Filename placeholder regression',
+            'attachments' => ['receipt.pdf'],
+            'lines' => [['expense_category_id' => $category->id, 'budget_line_id' => $budgetLine->id, 'description' => 'Transport', 'amount' => 10]],
+        ])->assertCreated()->json('data.id');
+
+        $this->post("/api/v1/expenses/requests/{$expenseId}/attachments", [
+            'file' => UploadedFile::fake()->create('receipt.pdf', 50, 'application/pdf'),
+        ])->assertCreated()->assertJsonCount(1, 'data.attachments');
+
+        $this->get("/api/v1/expenses/requests/{$expenseId}/attachments/0")
+            ->assertOk()->assertDownload('receipt.pdf');
+    }
+
     public function test_expense_payment_uses_new_fx_rate_and_preserves_request_snapshot(): void
     {
         [$user, $budgetLine, $category, $bank] = $this->fixture();
