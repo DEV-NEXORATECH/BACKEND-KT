@@ -298,6 +298,25 @@ class ExpenseRequestController extends Controller
         return response()->json(['success' => true, 'message' => 'Expense request created successfully.', 'data' => $this->format($expense)], Response::HTTP_CREATED);
     }
 
+    public function destroy(Request $request, ExpenseRequest $expenseRequest): JsonResponse
+    {
+        $this->authorizeScope($request, $expenseRequest);
+
+        if ($expenseRequest->status !== 'draft') {
+            throw ValidationException::withMessages([
+                'status' => 'Only draft expense requests can be deleted.',
+            ]);
+        }
+
+        $expenseRequest->forceFill(['deleted_by' => $request->user()?->id])->saveQuietly();
+        $expenseRequest->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Draft expense request deleted successfully.',
+        ]);
+    }
+
     public function submit(Request $request, ExpenseRequest $expenseRequest, SystemPolicyService $policies, ApprovalWorkflowService $workflow): JsonResponse
     {
         $this->authorizeScope($request, $expenseRequest);
