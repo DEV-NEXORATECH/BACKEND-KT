@@ -703,9 +703,9 @@ class ApprovalWorkflowService
         if ($action->approvalMatrix?->is_conditional_project_manager || in_array($role?->slug, ['budget-holder', 'budget-holder-project-manager'], true)) {
             $projects = $this->dimensionIds($entity, 'project_id');
             if (empty($projects)) {
-                return 'Journal tidak mencantumkan Project sehingga Project Manager kondisional tidak dapat ditentukan.';
+                return 'Dokumen tidak mencantumkan Project sehingga Project Manager kondisional tidak dapat ditentukan.';
             }
-            return 'Belum ada Project Manager aktif pada Project Assignment yang memenuhi scope & izin approve journal.';
+            return 'Belum ada Project Manager atau Budget Holder aktif pada Project Assignment yang memenuhi scope.';
         }
 
         if ($role) {
