@@ -13,13 +13,14 @@ return new class extends Migration
             return;
         }
 
-        $permissionIds = collect([
-            'expense.create' => 'Create expense',
-            'expense.submit' => 'Submit expense',
-        ])->map(fn (string $name, string $slug) => Permission::firstOrCreate(
-            ['slug' => $slug],
-            ['name' => $name],
-        )->id)->values()->all();
+        $permissionIds = Permission::query()
+            ->whereIn('slug', ['expense.create', 'expense.submit'])
+            ->pluck('id')
+            ->all();
+
+        if ($permissionIds === []) {
+            return;
+        }
 
         // Only backfill existing seeded roles; fresh installs leave roles empty until RoleSeeder runs.
         Role::query()
