@@ -150,6 +150,29 @@ class JournalApprovalWorkflowFlowTest extends TestCase
             ->assertJsonFragment(['id' => $f['ineligibleUser']->id, 'can_approve_journal' => false]);
     }
 
+    public function test_approval_matrix_options_include_global_rules_for_selected_project_and_donor(): void
+    {
+        $f = $this->fixture();
+        $this->actingAs($f['admin'], 'sanctum');
+
+        $globalRule = ApprovalMatrix::create([
+            'fiscal_year_id' => $f['fy2026']->id,
+            'module' => 'expense',
+            'level' => 2,
+            'min_amount' => 0,
+            'role_id' => $f['readOnlyRole']->id,
+            'approver_title' => 'Global Finance Officer',
+            'is_active' => true,
+        ]);
+
+        $this->getJson('/api/v1/master/approval-matrices?options=true&module=expense&project_id=987&donor_id=654')
+            ->assertOk()
+            ->assertJsonFragment([
+                'id' => $globalRule->id,
+                'approver_title' => 'Global Finance Officer',
+            ]);
+    }
+
     public function test_journal_assign_approver_reject_and_cross_year_approval_center_flow(): void
     {
         $f = $this->fixture();

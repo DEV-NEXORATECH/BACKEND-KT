@@ -63,7 +63,21 @@ class ApprovalMatrixController extends BaseMasterController
         }
 
         if (method_exists(ApprovalMatrix::class, 'scopeApplyFilters')) {
-            $query->applyFilters($request, $this->searchableColumns);
+            $filterRequest = $request->duplicate();
+            $filterRequest->query->remove('project_id');
+            $filterRequest->query->remove('donor_id');
+            $filterRequest->request->remove('project_id');
+            $filterRequest->request->remove('donor_id');
+            $query->applyFilters($filterRequest, $this->searchableColumns);
+        }
+
+        foreach (['project_id', 'donor_id'] as $scopeColumn) {
+            if ($request->filled($scopeColumn)) {
+                $scopeValue = $request->input($scopeColumn);
+                $query->where(function ($scope) use ($scopeColumn, $scopeValue) {
+                    $scope->whereNull($scopeColumn)->orWhere($scopeColumn, $scopeValue);
+                });
+            }
         }
 
         $sortBy = $request->query('sort_by', 'level');
