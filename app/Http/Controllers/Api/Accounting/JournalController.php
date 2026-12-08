@@ -552,9 +552,9 @@ class JournalController extends Controller
             abort(Response::HTTP_FORBIDDEN, 'Tidak boleh mengubah journal ini.');
         }
 
-        if (! in_array($journal->status, ['draft', 'rejected', 'returned_for_revision'], true)) {
+        if (! in_array($journal->status, ['draft', 'rejected', 'returned_for_revision', 'posted'], true)) {
             throw ValidationException::withMessages([
-                'status' => 'Journal hanya dapat diubah saat status draft, rejected, atau returned for revision.',
+                'status' => 'Journal hanya dapat diubah saat status draft, rejected, returned for revision, atau posted.',
             ]);
         }
 
