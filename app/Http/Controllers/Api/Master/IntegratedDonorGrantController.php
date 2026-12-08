@@ -31,11 +31,21 @@ use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 
 class IntegratedDonorGrantController extends Controller
 {
-    private function generateIntegratedProjectCode(): string
+    private function generateIntegratedProjectCode(?string $grantNo): string
     {
-        do {
-            $code = 'PRJ-' . Str::upper((string) Str::ulid());
-        } while (Project::withoutGlobalScope('fiscal_year_context')->where('code', $code)->exists());
+        $base = Str::upper(trim((string) $grantNo));
+        $base = trim((string) preg_replace('/[^A-Z0-9]+/i', '-', $base), '-');
+        if ($base === '') {
+            $base = Str::upper((string) Str::ulid());
+        }
+
+        $base = substr($base, 0, 26);
+        $code = 'PRJ-' . $base;
+        $suffixNumber = 1;
+        while (Project::withoutGlobalScope('fiscal_year_context')->where('code', $code)->exists()) {
+            $suffix = '-' . str_pad((string) $suffixNumber++, 2, '0', STR_PAD_LEFT);
+            $code = 'PRJ-' . substr($base, 0, 26 - strlen($suffix)) . $suffix;
+        }
 
         return $code;
     }
@@ -977,7 +987,7 @@ class IntegratedDonorGrantController extends Controller
         $currentProject = $currentGrant?->projects()->withoutGlobalScope('fiscal_year_context')->first();
         $projectPayload = (array) $request->input('project', []);
         if (blank($projectPayload['code'] ?? null)) {
-            $projectPayload['code'] = $currentProject?->code ?? $this->generateIntegratedProjectCode();
+            $projectPayload['code'] = $currentProject?->code ?? $this->generateIntegratedProjectCode($request->input('grant.grant_no'));
             $request->merge(['project' => $projectPayload]);
         }
 
@@ -1197,7 +1207,7 @@ class IntegratedDonorGrantController extends Controller
         }
         $projectPayload = (array) $request->input('project', []);
         if (blank($projectPayload['code'] ?? null)) {
-            $projectPayload['code'] = $this->generateIntegratedProjectCode();
+            $projectPayload['code'] = $this->generateIntegratedProjectCode($request->input('grant.grant_no'));
             $request->merge(['project' => $projectPayload]);
         }
         $data = $request->validate([
