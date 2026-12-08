@@ -472,6 +472,7 @@ class ApprovalWorkflowService
             $configuredApprovers = $firstMatrix
                 ? $this->approversFor($firstMatrix, $entity, $module)
                 : [];
+            $configuredSteps = $this->approvalChainSteps($previewMatrices, $entity, $module);
 
             return [
                 'status' => 'not_started',
@@ -493,6 +494,7 @@ class ApprovalWorkflowService
                 'configured_stages_count' => $previewMatrices->count(),
                 'configured_stage' => $configuredStage,
                 'configured_approvers' => $configuredApprovers,
+                'configured_steps' => $configuredSteps,
                 'steps' => [],
             ];
         }
@@ -546,6 +548,7 @@ class ApprovalWorkflowService
         $configuredStage = null;
         $configuredApprovers = [];
         $configuredStagesCount = 0;
+        $configuredSteps = $this->approvalChainSteps($actions, $entity, $module);
         if (! $run && $module === 'journal') {
             $previewMatrices = $this->matricesFor($module, $entity, $amount);
             $configuredStagesCount = $previewMatrices->count();
@@ -554,6 +557,7 @@ class ApprovalWorkflowService
                 $configuredStage = $firstMatrix->approver_title ?: ($firstMatrix->role?->name ?: 'Approval Level '.$firstMatrix->level);
                 $configuredApprovers = $this->approversFor($firstMatrix, $entity, $module);
             }
+            $configuredSteps = $this->approvalChainSteps($previewMatrices, $entity, $module);
         }
         if ($isPostedJournal && empty($steps)) {
             $steps = $this->journalLifecycleSteps($entity, $configuredStage);
@@ -579,8 +583,43 @@ class ApprovalWorkflowService
             'configured_stages_count' => $configuredStagesCount,
             'configured_stage' => $configuredStage,
             'configured_approvers' => $configuredApprovers,
+            'configured_steps' => $configuredSteps,
             'steps' => $steps,
         ];
+    }
+
+    /** Include every assigned person in the approval chain preview, including queued levels. */
+    private function approvalChainSteps($rows, Model $entity, string $module): array
+    {
+        return collect($rows)->map(function ($row) use ($entity, $module) {
+            $isAction = $row instanceof ApprovalWorkflowAction;
+            $matrix = $isAction ? $row->approvalMatrix : $row;
+            $approvers = $this->approversFor($row, $entity, $module);
+            $status = $isAction
+                ? match ($row->status) {
+                    'pending' => 'current',
+                    'approved' => 'approved',
+                    'rejected' => 'rejected',
+                    'skipped' => 'skipped',
+                    default => 'upcoming',
+                }
+                : 'upcoming';
+
+            return [
+                'id' => $row->id,
+                'level' => (int) $row->level,
+                'label' => $matrix?->approver_title ?: ($matrix?->role?->name ?: 'Approval Level '.$row->level),
+                'status' => $status,
+                'approvers' => $approvers,
+                'approver_name' => $isAction
+                    ? ($row->actionBy?->name ?: (count($approvers) === 1 ? $approvers[0]['name'] : null))
+                    : (count($approvers) === 1 ? $approvers[0]['name'] : null),
+                'action_by' => $isAction ? $row->action_by : null,
+                'actor_name' => $isAction ? $row->actionBy?->name : null,
+                'approved_at' => $isAction ? $row->action_at?->toISOString() : null,
+                'missing_reason' => empty($approvers) ? $this->missingApproverReason($row, $entity, $module) : null,
+            ];
+        })->values()->all();
     }
 
     private function journalLifecycleSteps(Model $entity, ?string $configuredStage): array
