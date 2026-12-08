@@ -366,7 +366,7 @@ class RoleSeeder extends Seeder
                     'ap.view', 'ap.post', 'ap.pay',
                     'ar.view', 'ar.create', 'ar.post', 'ar.receive',
                     'payments.view', 'banking.view',
-                    'expenses-approvals.view', 'expense.view', 'expense.approve', 'expense.post', 'expense.pay',
+                    'expenses-approvals.view', 'expense.view', 'expense.create', 'expense.submit', 'expense.approve', 'expense.post', 'expense.pay',
                     'timesheet.view', 'timesheet.create', 'timesheet.update', 'timesheet.submit',
                     'asset.view', 'asset.create', 'asset.capitalize', 'asset.depreciate', 'asset.transfer', 'asset.dispose',
                     'reports.view', 'audit.view',
@@ -533,8 +533,10 @@ class RoleSeeder extends Seeder
             // Role access is editable from the Role Permissions screen. Keep
             // db:seed safe to run during deployments by applying the defaults
             // only when a role is created for the first time.
-            if ($role->wasRecentlyCreated) {
+            if ($role->wasRecentlyCreated || ! $role->menus()->exists()) {
                 $role->menus()->sync($menuIds);
+            }
+            if ($role->wasRecentlyCreated || ! $role->permissions()->exists()) {
                 $role->permissions()->sync($permIds);
             }
 
@@ -573,8 +575,10 @@ class RoleSeeder extends Seeder
 
                 // Do not overwrite legacy-role access if an administrator has
                 // customized it through the UI either.
-                if ($legacyRole->wasRecentlyCreated) {
+                if ($legacyRole->wasRecentlyCreated || ! $legacyRole->menus()->exists()) {
                     $legacyRole->menus()->sync($targetRole->menus()->pluck('menus.id'));
+                }
+                if ($legacyRole->wasRecentlyCreated || ! $legacyRole->permissions()->exists()) {
                     $legacyRole->permissions()->sync($targetRole->permissions()->pluck('permissions.id'));
                 }
             }
