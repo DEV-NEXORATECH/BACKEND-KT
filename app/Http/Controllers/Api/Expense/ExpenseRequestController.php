@@ -1375,7 +1375,12 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
         $returnedAmount = $expense->relationLoaded('cashAdvanceReturns')
             ? (float) $expense->cashAdvanceReturns->where('status', 'received')->sum('return_amount')
             : (float) $expense->cashAdvanceReturns()->where('status', 'received')->sum('return_amount');
-        $approvalProgress = app(ApprovalWorkflowService::class)->progressFor('expense', $expense, request()->user());
+        $approvalProgress = app(ApprovalWorkflowService::class)->progressFor(
+            'expense',
+            $expense,
+            request()->user(),
+            request()->boolean('include_all_configured_steps'),
+        );
         $submittedAt = $expense->submitted_at ?: $expense->request_date ?: $expense->created_at;
         $completedAt = $expense->paid_at ?: $expense->approved_at ?: $expense->verified_at;
         $processingDays = $submittedAt ? (int) max(0, \Illuminate\Support\Carbon::parse($submittedAt)->diffInDays($completedAt ? \Illuminate\Support\Carbon::parse($completedAt) : now())) : 0;

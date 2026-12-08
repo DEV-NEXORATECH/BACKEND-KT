@@ -476,7 +476,7 @@ class ApprovalWorkflowService
      * can see completed stages and the current stage, while Super Admin can
      * inspect the complete chain.
      */
-    public function progressFor(string $module, Model $entity, ?User $viewer = null): array
+    public function progressFor(string $module, Model $entity, ?User $viewer = null, bool $includeAllConfiguredSteps = false): array
     {
         $run = $this->runFor($module, $entity);
         if (! $run && $module !== 'journal') {
@@ -484,8 +484,11 @@ class ApprovalWorkflowService
             // Super Admin may bypass approval when acting, but the configured
             // approval chain must still be visible to users as a preview.
             $submittedBy = $entity->getAttribute('submitted_by') ?: $entity->getAttribute('created_by');
-            $previewMatrices = $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy);
-            $requiresApproval = $previewMatrices->isNotEmpty();
+            $eligibleMatrices = $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy);
+            $previewMatrices = $includeAllConfiguredSteps
+                ? $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy, false)
+                : $eligibleMatrices;
+            $requiresApproval = $eligibleMatrices->isNotEmpty();
             $firstMatrix = $previewMatrices->first();
             $configuredStage = $firstMatrix
                 ? ($firstMatrix->approver_title ?: ($firstMatrix->role?->name ?: 'Approval Level '.$firstMatrix->level))
@@ -570,6 +573,18 @@ class ApprovalWorkflowService
         $configuredApprovers = [];
         $configuredStagesCount = 0;
         $configuredSteps = $this->approvalChainSteps($actions, $entity, $module);
+        if ($includeAllConfiguredSteps && $module !== 'journal') {
+            $submittedBy = $run?->submitted_by
+                ?: $entity->getAttribute('submitted_by')
+                ?: $entity->getAttribute('created_by');
+            $configuredMatrices = $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy, false);
+            $actionSteps = collect($configuredSteps)->keyBy('matrix_id');
+            $configuredSteps = collect($this->approvalChainSteps($configuredMatrices, $entity, $module))
+                ->map(function (array $step) use ($actionSteps): array {
+                    $action = $actionSteps->get($step['matrix_id']);
+                    return $action ? [...$step, ...$action, 'matrix_id' => $step['matrix_id']] : $step;
+                })->values()->all();
+        }
         if (! $run && $module === 'journal') {
             $previewMatrices = $this->matricesFor($module, $entity, $amount);
             $configuredStagesCount = $previewMatrices->count();
@@ -628,6 +643,7 @@ class ApprovalWorkflowService
 
             return [
                 'id' => $row->id,
+                'matrix_id' => $isAction ? $row->approval_matrix_id : $row->id,
                 'level' => (int) $row->level,
                 'label' => $matrix?->approver_title ?: ($matrix?->role?->name ?: 'Approval Level '.$row->level),
                 'status' => $status,
