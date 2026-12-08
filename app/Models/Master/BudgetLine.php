@@ -15,10 +15,12 @@ class BudgetLine extends Model
 
     protected $table = 'budget_lines';
 
-    protected $fillable = ['fiscal_year_id', 'grant_agreement_id', 'project_id', 'relation_no', 'budget_name', 'activity_id', 'sub_output_code', 'budget_category_id', 'line_code', 'description', 'cost_type', 'document_path', 'proposal_period', 'currency_id', 'exchange_rate', 'unit_of_measure_id', 'unit_price', 'quantity', 'total_amount', 'base_amount', 'period_allocations', 'gl_account_id', 'is_active', 'created_by', 'updated_by', 'deleted_by'];
+    protected $fillable = ['fiscal_year_id', 'grant_agreement_id', 'project_id', 'relation_no', 'budget_name', 'activity_id', 'sub_output_code', 'budget_category_id', 'line_code', 'description', 'cost_type', 'document_path', 'proposal_period', 'loe_qty', 'loe_unit', 'quantity', 'unit_of_measure_id', 'frequency', 'frequency_unit', 'currency_id', 'exchange_rate', 'unit_price', 'total_amount', 'base_amount', 'period_allocations', 'gl_account_id', 'is_active', 'created_by', 'updated_by', 'deleted_by'];
 
     protected $casts = [
         'is_active' => 'boolean',
+        'loe_qty' => 'decimal:4',
+        'frequency' => 'decimal:4',
         'exchange_rate' => 'decimal:6',
         'base_amount' => 'decimal:2',
         'period_allocations' => 'array',

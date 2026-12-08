@@ -17,6 +17,7 @@ use App\Models\Master\BudgetCategory;
 use App\Models\Master\ChartOfAccount;
 use App\Models\Master\GrantReportingDeadline;
 use App\Models\Master\BankAccount;
+use App\Models\Master\UnitOfMeasure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -93,6 +94,8 @@ class IntegratedDonorGrantController extends Controller
             'grantAgreements.projects.logframes' => fn ($query) => $query->withoutGlobalScope('fiscal_year_context'),
             'grantAgreements.projects.workplans' => fn ($query) => $query->withoutGlobalScope('fiscal_year_context'),
             'grantAgreements.projects.budgetLines' => fn ($query) => $query->withoutGlobalScope('fiscal_year_context'),
+            'grantAgreements.projects.budgetLines.budgetCategory',
+            'grantAgreements.projects.budgetLines.unitOfMeasure',
         ];
     }
 
@@ -169,7 +172,10 @@ class IntegratedDonorGrantController extends Controller
                             'funding_sources' => $project?->fundingSources?->map->only(['id', 'code', 'name'])->values() ?? [],
                             'frameworks' => $project?->logframes?->map->only(['relation_no', 'level', 'code', 'description', 'indicator', 'baseline', 'target'])->values() ?? [],
                             'workplans' => $project?->workplans?->map->only(['relation_no', 'output_code', 'activity', 'start_date', 'end_date', 'status', 'baseline'])->values() ?? [],
-                            'budgets' => $project?->budgetLines?->map->only(['relation_no', 'line_code', 'description', 'budget_category_id', 'total_amount'])->values() ?? [],
+                            'budgets' => $project?->budgetLines?->map(fn (BudgetLine $budget) => array_merge(
+                                $budget->only(['relation_no', 'line_code', 'description', 'budget_category_id', 'loe_qty', 'loe_unit', 'quantity', 'unit_of_measure_id', 'frequency', 'frequency_unit', 'unit_price', 'currency_id', 'exchange_rate', 'total_amount', 'base_amount']),
+                                ['budget_category_name' => $budget->budgetCategory?->name, 'unit' => $budget->unitOfMeasure?->code ?? $budget->unitOfMeasure?->name, 'unit_of_measure_name' => $budget->unitOfMeasure?->name, 'currency_code' => $budget->currency?->code, 'total_idr' => $budget->base_amount]
+                            ))->values() ?? [],
                             'deadlines' => $grant->reportingDeadlines->map->only(['report_type', 'period_label', 'due_date', 'status', 'notes', 'reminder_days'])->values(),
                         ];
                     });
@@ -188,7 +194,7 @@ class IntegratedDonorGrantController extends Controller
                 'B Program Project' => [['relation_no', 'grant_no', 'grant_value', 'programme_code', 'programme_name', 'project_code', 'project_name', 'theme', 'manager_pic', 'project_start_date', 'project_end_date', 'project_budget', 'project_status']],
                 'C Grant Agreement' => [['relation_no', 'grant_no', 'agreement_no', 'agreement_date', 'agreement_name', 'grant_start_date', 'grant_end_date', 'currency_code', 'funding_source', 'bank_account', 'reporting_period', 'donor_fiscal_calendar', 'terms_conditions', 'grant_status']],
                 'D Framework Workplan' => [['relation_no', 'project_code', 'record_type', 'level', 'code_output', 'description_activity', 'indicator', 'baseline', 'target', 'start_date', 'end_date', 'workplan_status']],
-                'E Project Budget' => [['relation_no', 'project_code', 'budget_line_code', 'item_description', 'budget_category_id', 'total_amount', 'currency_code', 'coa_code']],
+                'E Project Budget' => [['relation_no', 'project_code', 'budget_line_code', 'item_description', 'budget_category', 'loe_qty', 'loe_unit', 'quantity', 'unit', 'frequency', 'frequency_unit', 'unit_price', 'currency_code', 'exchange_rate', 'total_amount', 'total_idr', 'coa_code']],
                 'F Donor Reporting' => [['relation_no', 'grant_no', 'report_type', 'period_label', 'due_date', 'status', 'reminder_days', 'notes']],
                 'G Documents' => [['relation_no', 'grant_no', 'project_code', 'document_type', 'file_path', 'status']],
             ];
@@ -213,7 +219,7 @@ class IntegratedDonorGrantController extends Controller
                                 $sheets['D Framework Workplan'][] = [$relationNo, $project->code, 'workplan', 'activity', $workplan->output_code, $workplan->activity, null, $workplan->baseline, null, optional($workplan->start_date)->format('Y-m-d'), optional($workplan->end_date)->format('Y-m-d'), $workplan->status];
                             }
                             foreach ($project->budgetLines as $budget) {
-                                $sheets['E Project Budget'][] = [$relationNo, $project->code, $budget->line_code, $budget->description, $budget->budget_category_id, $budget->total_amount, $grant->currency?->code, $budget->gl_account_id];
+                                $sheets['E Project Budget'][] = [$relationNo, $project->code, $budget->line_code, $budget->description, $budget->budgetCategory?->name ?? $budget->budget_category_id, $budget->loe_qty, $budget->loe_unit, $budget->quantity, $budget->unitOfMeasure?->name ?? $budget->unitOfMeasure?->code, $budget->frequency, $budget->frequency_unit, $budget->unit_price, $budget->currency?->code ?? $grant->currency?->code, $budget->exchange_rate, $budget->total_amount, $budget->base_amount, $budget->glAccount?->code];
                             }
                         }
                         if (! isset($seenGrants[$grant->id])) {
@@ -612,10 +618,49 @@ class IntegratedDonorGrantController extends Controller
                     $coaId = $coaCode !== ''
                         ? ChartOfAccount::withoutGlobalScope('fiscal_year_context')->where('code', $coaCode)->value('id')
                         : null;
-                    $categoryValue = trim((string) ($values['budget_category_id'] ?? ''));
+                    $categoryValue = trim((string) ($values['budget_category'] ?? $values['budget_category_name'] ?? $values['budget_category_id'] ?? $values['budget_category_code'] ?? ''));
                     $categoryId = $categoryValue !== '' && is_numeric($categoryValue)
                         ? (int) $categoryValue
                         : ($categoryValue !== '' ? BudgetCategory::query()->where('code', $categoryValue)->orWhere('name', $categoryValue)->value('id') : null);
+                    $currencyCode = strtoupper(trim((string) ($values['currency_code'] ?? '')));
+                    $currencyId = $currencyCode !== ''
+                        ? \App\Models\Master\Currency::query()->whereRaw('UPPER(code) = ?', [$currencyCode])->value('id')
+                        : null;
+                    $currencyId = $currencyId ?: $project->budget_currency_id;
+                    $unitValue = trim((string) ($values['unit'] ?? $values['unit_code'] ?? ''));
+                    $unitId = $unitValue !== ''
+                        ? \App\Models\Master\UnitOfMeasure::query()->whereRaw('UPPER(code) = ?', [strtoupper($unitValue)])->orWhereRaw('UPPER(name) = ?', [strtoupper($unitValue)])->value('id')
+                        : null;
+                    $resolvedBudgetValues = $this->resolveBudgetLineMasterValues([
+                        'budget_category_id' => $categoryId,
+                        'budget_category_name' => $categoryId ? '' : $categoryValue,
+                        'unit_of_measure_id' => $unitId,
+                        'unit_of_measure_name' => $unitId ? '' : $unitValue,
+                    ]);
+                    $categoryId = $resolvedBudgetValues['budget_category_id'] ?? null;
+                    $unitId = $resolvedBudgetValues['unit_of_measure_id'] ?? null;
+                    $loeQty = trim((string) ($values['loe_qty'] ?? '')) === '' ? 1 : $cleanNumber($values['loe_qty']);
+                    $quantity = trim((string) ($values['quantity'] ?? '')) === '' ? 1 : $cleanNumber($values['quantity']);
+                    $frequency = trim((string) ($values['frequency'] ?? '')) === '' ? 1 : $cleanNumber($values['frequency']);
+                    $priceValue = trim((string) ($values['unit_price'] ?? ''));
+                    $unitPrice = $priceValue === '' ? null : $cleanNumber($priceValue);
+                    $exchangeRateValue = trim((string) ($values['exchange_rate'] ?? ''));
+                    if ($currencyCode !== '' && $currencyCode !== 'IDR' && array_key_exists('exchange_rate', $values) && $exchangeRateValue === '') {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            'exchange_rate' => "Isi exchange_rate untuk mata uang {$currencyCode} pada sheet E Project Budget.",
+                        ]);
+                    }
+                    $exchangeRate = $currencyCode === 'IDR' ? 1 : ($exchangeRateValue === '' ? 1 : $cleanNumber($exchangeRateValue));
+                    if ($exchangeRate <= 0) {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            'exchange_rate' => 'exchange_rate harus lebih besar dari 0 pada sheet E Project Budget.',
+                        ]);
+                    }
+                    $factorTotal = $loeQty * $quantity * $frequency;
+                    $totalAmount = $unitPrice === null
+                        ? $cleanNumber($values['total_amount'] ?? 0)
+                        : round($factorTotal * $unitPrice, 2);
+                    $unitPrice ??= $factorTotal > 0 ? round($totalAmount / $factorTotal, 2) : 0;
 
                     BudgetLine::withoutGlobalScope('fiscal_year_context')->updateOrCreate(
                         ['project_id' => $project->id, 'line_code' => $lineCode],
@@ -624,8 +669,16 @@ class IntegratedDonorGrantController extends Controller
                             'relation_no' => $project->relation_no ?: $relation,
                             'description' => trim((string) ($values['item_description'] ?? $lineCode)),
                             'budget_category_id' => $categoryId,
-                            'total_amount' => $cleanNumber($values['total_amount'] ?? 0),
-                            'currency_id' => $project->budget_currency_id,
+                            'loe_qty' => $loeQty,
+                            'loe_unit' => trim((string) ($values['loe_unit'] ?? '')) ?: null,
+                            'quantity' => $quantity,
+                            'unit_of_measure_id' => $unitId,
+                            'frequency' => $frequency,
+                            'frequency_unit' => trim((string) ($values['frequency_unit'] ?? '')) ?: null,
+                            'unit_price' => $unitPrice,
+                            'total_amount' => $totalAmount,
+                            'currency_id' => $currencyId,
+                            'exchange_rate' => $exchangeRate,
                             'gl_account_id' => $coaId,
                             'is_active' => true,
                         ]
@@ -678,10 +731,27 @@ class IntegratedDonorGrantController extends Controller
             ['Tambah grant', 'Ulangi Donor Code yang sama, lalu gunakan Grant No dan Project Code baru.'],
             ['Tambah donor', 'Gunakan Donor Code, Grant No, dan Project Code baru.'],
             ['Catatan', 'Semua baris berwarna adalah dummy. Hapus sebelum import data asli.'],
+            ['Project Budget', 'Detail budget diimport/export melalui sheet E Project Budget. Hapus baris contoh sebelum import.'],
         ], null, 'A1');
         $instructions->getColumnDimension('A')->setWidth(22);
         $instructions->getColumnDimension('B')->setWidth(100);
-        $instructions->getStyle('A1:A5')->getFont()->setBold(true);
+        $instructions->getStyle('A1:A6')->getFont()->setBold(true);
+
+        $budgetHeaders = ['relation_no', 'project_code', 'budget_line_code', 'item_description', 'budget_category', 'loe_qty', 'loe_unit', 'quantity', 'unit', 'frequency', 'frequency_unit', 'unit_price', 'currency_code', 'exchange_rate', 'total_amount', 'total_idr', 'coa_code'];
+        $budgetExample = ['D620001', 'PROJECT-A1', 'BL-001', 'Workshop facilitation', 'BCAT-100', 2, 'person-day', 3, '', 4, 'kali', 250000, 'IDR', 1, 6000000, 6000000, '5100'];
+        $budgetDataSheet = $spreadsheet->createSheet();
+        $budgetDataSheet->setTitle('E Project Budget');
+        $budgetDataSheet->fromArray([$budgetHeaders, $budgetExample], null, 'A1');
+        $budgetLastColumn = $budgetDataSheet->getHighestColumn();
+        $budgetDataSheet->getStyle("A1:{$budgetLastColumn}1")->getFont()->setBold(true)->getColor()->setARGB('FFFFFFFF');
+        $budgetDataSheet->getStyle("A1:{$budgetLastColumn}1")->getFill()->setFillType('solid')->getStartColor()->setARGB('FF0F766E');
+        $budgetDataSheet->getStyle("A2:{$budgetLastColumn}2")->getFill()->setFillType('solid')->getStartColor()->setARGB('FFFFF2CC');
+        $budgetDataSheet->getStyle("A1:{$budgetLastColumn}2")->getAlignment()->setVertical('center');
+        $budgetDataSheet->freezePane('A2');
+        $budgetDataSheet->setAutoFilter("A1:{$budgetLastColumn}1");
+        for ($columnIndex = 1; $columnIndex <= Coordinate::columnIndexFromString($budgetLastColumn); $columnIndex++) {
+            $budgetDataSheet->getColumnDimension(Coordinate::stringFromColumnIndex($columnIndex))->setAutoSize(true);
+        }
 
         $documentSheets = [
             'A Donor' => [
@@ -716,11 +786,18 @@ class IntegratedDonorGrantController extends Controller
                 ['baseline', '0 organizations', 'Tidak', 'Nilai awal'], ['target', '5 organizations', 'Tidak', 'Target'],
                 ['start_date', "{$year}-02-01", 'Tidak', 'Mulai activity'], ['end_date', "{$year}-03-31", 'Tidak', 'Selesai activity'],
             ],
-            'E Project Budget' => [
+            'E Budget Guide' => [
                 ['Field', 'Contoh', 'Wajib', 'Keterangan'], ['relation_no', 'D620001', 'Ya', 'Relasi donor/project'],
-                ['line_code', 'BL-001', 'Ya', 'Kode budget line'], ['description', 'Workshop and training', 'Ya', 'Uraian item belanja'],
-                ['budget_category_code', 'BCAT-100', 'Ya', 'Kategori biaya'], ['quantity', 2, 'Tidak', 'Jumlah'],
-                ['unit_price', 75000000, 'Tidak', 'Harga satuan'], ['total_amount', 150000000, 'Ya', 'Total budget'], ['coa_code', '5100', 'Tidak', 'COA biaya'],
+                ['project_code', 'PROJECT-A1', 'Ya', 'Kode project sesuai sheet Input Data'],
+                ['budget_line_code', 'BL-001', 'Ya', 'Kode budget line'], ['item_description', 'Workshop facilitation', 'Ya', 'Uraian item belanja'],
+                ['budget_category', 'Personnel', 'Ya', 'Nama, kode, atau ID kategori biaya'], ['loe_qty', 2, 'Tidak', 'Jumlah LoE'],
+                ['loe_unit', 'person-day', 'Tidak', 'Satuan LoE'], ['quantity', 3, 'Tidak', 'Jumlah unit'],
+                ['unit', 'pcs', 'Tidak', 'Kode/nama Unit of Measure'], ['frequency', 4, 'Tidak', 'Frekuensi pengulangan'],
+                ['frequency_unit', 'kali', 'Tidak', 'Satuan frekuensi'], ['unit_price', 250000, 'Ya', 'Harga per unit sebelum konversi'],
+                ['currency_code', 'IDR', 'Ya', 'Kode mata uang dari master currencies'], ['exchange_rate', 1, 'Ya', 'Nilai 1 unit mata uang ke IDR; wajib untuk mata uang selain IDR'],
+                ['total_amount', 6000000, 'Ya', 'LoE/Qty × Qty × Frekuensi × Price; total lama digunakan jika unit_price kosong'],
+                ['total_idr', 6000000, 'Tidak', 'Hasil total_amount × exchange_rate; dihitung ulang saat import'],
+                ['coa_code', '5100', 'Tidak', 'Kode akun biaya'],
             ],
             'F Donor Reporting' => [
                 ['Field', 'Contoh', 'Wajib', 'Keterangan'], ['relation_no', 'D620001', 'Ya', 'Relasi donor/project'],
@@ -923,6 +1000,16 @@ class IntegratedDonorGrantController extends Controller
 
     private function budgetLineDefaults(array $budget, GrantAgreement $grant, ?int $fiscalYearId = null): array
     {
+        if (($budget['unit_price'] ?? null) !== null && ($budget['quantity'] ?? null) !== null) {
+            $budget['total_amount'] = round(
+                (float) ($budget['loe_qty'] ?? 1)
+                * (float) $budget['quantity']
+                * (float) ($budget['frequency'] ?? 1)
+                * (float) $budget['unit_price'],
+                2
+            );
+        }
+
         // Integrated Donor & Grant writes BudgetLine directly, so keep the same
         // automatic Cost Category -> expense CoA mapping as the normal endpoint.
         if (empty($budget['gl_account_id'])) {
@@ -938,12 +1025,61 @@ class IntegratedDonorGrantController extends Controller
         return array_merge($budget, [
             'fiscal_year_id' => $budget['fiscal_year_id'] ?? $grant->fiscal_year_id ?? $fiscalYearId,
             'currency_id' => $budget['currency_id'] ?? $grant->currency_id,
+            'exchange_rate' => $budget['exchange_rate'] ?? 1,
             'proposal_period' => $budget['proposal_period'] ?? 'annual',
+            'loe_qty' => $budget['loe_qty'] ?? 1,
+            'frequency' => $budget['frequency'] ?? 1,
             'unit_price' => $budget['unit_price'] ?? $budget['total_amount'],
             'quantity' => $budget['quantity'] ?? 1,
             'period_allocations' => $budget['period_allocations'] ?? [],
             'is_active' => true,
         ]);
+    }
+
+    private function resolveBudgetLineMasterValues(array $budget): array
+    {
+        $categoryName = trim((string) ($budget['budget_category_name'] ?? ''));
+        if ($categoryName !== '') {
+            $normalizedName = Str::lower($categoryName);
+            $category = BudgetCategory::withTrashed()
+                ->where(fn ($query) => $query
+                    ->whereRaw('LOWER(name) = ?', [$normalizedName])
+                    ->orWhereRaw('LOWER(code) = ?', [$normalizedName]))
+                ->first();
+
+            if (! $category) {
+                $code = 'USR-'.Str::upper(substr(hash('sha256', $normalizedName), 0, 22));
+                $category = BudgetCategory::withTrashed()->firstOrCreate(
+                    ['code' => $code],
+                    ['name' => $categoryName, 'is_active' => true],
+                );
+            }
+            if ($category->trashed()) $category->restore();
+            $budget['budget_category_id'] = $category->id;
+        }
+
+        $unitName = trim((string) ($budget['unit_of_measure_name'] ?? ''));
+        if ($unitName !== '') {
+            $normalizedName = Str::lower($unitName);
+            $unit = UnitOfMeasure::withTrashed()
+                ->where(fn ($query) => $query
+                    ->whereRaw('LOWER(name) = ?', [$normalizedName])
+                    ->orWhereRaw('LOWER(code) = ?', [$normalizedName]))
+                ->first();
+
+            if (! $unit) {
+                $code = 'USR-'.Str::upper(substr(hash('sha256', $normalizedName), 0, 16));
+                $unit = UnitOfMeasure::withTrashed()->firstOrCreate(
+                    ['code' => $code],
+                    ['name' => $unitName, 'is_active' => true],
+                );
+            }
+            if ($unit->trashed()) $unit->restore();
+            $budget['unit_of_measure_id'] = $unit->id;
+        }
+
+        unset($budget['budget_category_name'], $budget['unit_of_measure_name']);
+        return $budget;
     }
 
     public function update(Request $request, int|string $donor)
@@ -1009,7 +1145,12 @@ class IntegratedDonorGrantController extends Controller
             'programme' => 'nullable|array', 'programme.id' => 'nullable|integer|exists:programs,id', 'programme.code' => 'nullable|string|max:50', 'programme.name' => 'nullable|string|max:150', 'programme.objective' => 'nullable|string',
             'frameworks' => 'array', 'frameworks.*.level' => 'required|in:impact,outcome,output,activity', 'frameworks.*.code' => 'required|string|max:50', 'frameworks.*.description' => 'required|string', 'frameworks.*.indicator' => 'nullable|string|max:255', 'frameworks.*.baseline' => 'nullable|string', 'frameworks.*.target' => 'nullable|string',
             'workplans' => 'array', 'workplans.*.activity' => 'required|string|max:255', 'workplans.*.output_code' => 'nullable|string|max:100', 'workplans.*.start_date' => 'nullable|date', 'workplans.*.end_date' => 'nullable|date', 'workplans.*.status' => 'nullable|string|max:50', 'workplans.*.baseline' => 'nullable|string',
-            'budgets' => 'array', 'budgets.*.id' => 'nullable|integer', 'budgets.*.line_code' => 'required|string|max:50', 'budgets.*.description' => 'required|string|max:255', 'budgets.*.budget_category_id' => 'required|exists:budget_categories,id', 'budgets.*.total_amount' => 'required|numeric|min:0',
+            'budgets' => 'array', 'budgets.*.id' => 'nullable|integer', 'budgets.*.line_code' => 'required|string|max:50', 'budgets.*.description' => 'required|string|max:255', 'budgets.*.budget_category_id' => 'nullable|integer|exists:budget_categories,id', 'budgets.*.budget_category_name' => 'required_without:budgets.*.budget_category_id|string|max:150',
+            'budgets.*.loe_qty' => 'nullable|numeric|min:0', 'budgets.*.loe_unit' => 'nullable|string|max:50',
+            'budgets.*.quantity' => 'nullable|numeric|min:0', 'budgets.*.unit_of_measure_id' => 'nullable|integer|exists:unit_of_measures,id', 'budgets.*.unit_of_measure_name' => 'nullable|string|max:100',
+            'budgets.*.frequency' => 'nullable|numeric|min:0', 'budgets.*.frequency_unit' => 'nullable|string|max:50',
+            'budgets.*.unit_price' => 'nullable|numeric|min:0', 'budgets.*.currency_id' => 'nullable|integer|exists:currencies,id',
+            'budgets.*.exchange_rate' => 'nullable|numeric|min:0.000001', 'budgets.*.total_amount' => 'required|numeric|min:0',
             'deadlines' => 'array', 'deadlines.*.report_type' => 'required|string|max:100', 'deadlines.*.period_label' => 'nullable|string|max:100', 'deadlines.*.due_date' => 'required|date', 'deadlines.*.status' => 'nullable|string|max:50', 'deadlines.*.notes' => 'nullable|string', 'deadlines.*.reminder_days' => 'nullable|integer',
             'documents' => 'nullable|array',
             'documents.agreement_document' => 'nullable|file|max:40960|mimes:pdf,doc,docx,xls,xlsx,csv,jpg,jpeg,png',
@@ -1093,11 +1234,12 @@ class IntegratedDonorGrantController extends Controller
                 $existingLines = BudgetLine::withoutGlobalScope('fiscal_year_context')->where('project_id', $project->id)->get();
                 $keptIds = [];
                 foreach ($data['budgets'] ?? [] as $budget) {
+                    $budget = $this->resolveBudgetLineMasterValues($budget);
                     $existing = ! empty($budget['id'])
                         ? $existingLines->firstWhere('id', (int) $budget['id'])
                         : $existingLines->firstWhere('line_code', $budget['line_code']);
                     if ($existing) {
-                        $updates = $this->budgetLineDefaults([
+                        $updates = $this->budgetLineDefaults(array_merge($budget, [
                             'line_code' => $budget['line_code'],
                             'description' => $budget['description'],
                             'budget_category_id' => $budget['budget_category_id'],
@@ -1107,10 +1249,17 @@ class IntegratedDonorGrantController extends Controller
                             'grant_agreement_id' => $grant->id,
                             'fiscal_year_id' => $existing->fiscal_year_id ?? $fiscalYearId,
                             'gl_account_id' => $existing->gl_account_id,
-                            'unit_price' => ((float) ($existing->quantity ?: 1) === 1.0) ? $budget['total_amount'] : $existing->unit_price,
-                            'quantity' => $existing->quantity ?: 1,
+                            'unit_price' => array_key_exists('unit_price', $budget) ? $budget['unit_price'] : (((float) ($existing->quantity ?: 1) === 1.0) ? $budget['total_amount'] : $existing->unit_price),
+                            'quantity' => array_key_exists('quantity', $budget) ? $budget['quantity'] : ($existing->quantity ?: 1),
+                            'loe_qty' => array_key_exists('loe_qty', $budget) ? ($budget['loe_qty'] ?? 1) : ($existing->loe_qty ?? 1),
+                            'loe_unit' => array_key_exists('loe_unit', $budget) ? $budget['loe_unit'] : $existing->loe_unit,
+                            'unit_of_measure_id' => array_key_exists('unit_of_measure_id', $budget) ? $budget['unit_of_measure_id'] : $existing->unit_of_measure_id,
+                            'frequency' => array_key_exists('frequency', $budget) ? ($budget['frequency'] ?? 1) : ($existing->frequency ?? 1),
+                            'frequency_unit' => array_key_exists('frequency_unit', $budget) ? $budget['frequency_unit'] : $existing->frequency_unit,
+                            'currency_id' => $budget['currency_id'] ?? $existing->currency_id ?? $grant->currency_id,
+                            'exchange_rate' => $budget['exchange_rate'] ?? $existing->exchange_rate ?? 1,
                             'period_allocations' => $existing->period_allocations ?: [],
-                        ], $grant, $fiscalYearId);
+                        ]), $grant, $fiscalYearId);
                         $existing->update($updates);
                         $keptIds[] = $existing->id;
                     } else {
@@ -1275,7 +1424,18 @@ class IntegratedDonorGrantController extends Controller
             'budgets.*.line_code' => 'required|string|max:50',
             'budgets.*.description' => 'required|string|max:255',
             'budgets.*.document_path' => 'nullable|string|max:255',
-            'budgets.*.budget_category_id' => 'required|exists:budget_categories,id',
+            'budgets.*.budget_category_id' => 'nullable|integer|exists:budget_categories,id',
+            'budgets.*.budget_category_name' => 'required_without:budgets.*.budget_category_id|string|max:150',
+            'budgets.*.loe_qty' => 'nullable|numeric|min:0',
+            'budgets.*.loe_unit' => 'nullable|string|max:50',
+            'budgets.*.quantity' => 'nullable|numeric|min:0',
+            'budgets.*.unit_of_measure_id' => 'nullable|integer|exists:unit_of_measures,id',
+            'budgets.*.unit_of_measure_name' => 'nullable|string|max:100',
+            'budgets.*.frequency' => 'nullable|numeric|min:0',
+            'budgets.*.frequency_unit' => 'nullable|string|max:50',
+            'budgets.*.unit_price' => 'nullable|numeric|min:0',
+            'budgets.*.currency_id' => 'nullable|integer|exists:currencies,id',
+            'budgets.*.exchange_rate' => 'nullable|numeric|min:0.000001',
             'budgets.*.total_amount' => 'required|numeric|min:0',
             'budgets.*.activity_id' => 'nullable|exists:activities,id',
             'budgets.*.sub_output_code' => 'nullable|string|max:80',
@@ -1322,7 +1482,7 @@ class IntegratedDonorGrantController extends Controller
             return $emptyToNull($framework, ['indicator', 'baseline', 'target']);
         }, $data['frameworks'] ?? []);
         $data['budgets'] = array_map(static function (array $budget) use ($emptyToNull): array {
-            return $emptyToNull($budget, ['document_path', 'currency_id', 'unit_price', 'quantity', 'exchange_rate']);
+            return $emptyToNull($budget, ['document_path', 'loe_unit', 'unit_of_measure_id', 'frequency_unit', 'currency_id', 'loe_qty', 'quantity', 'frequency', 'unit_price', 'exchange_rate']);
         }, $data['budgets'] ?? []);
 
         try {
@@ -1370,6 +1530,7 @@ class IntegratedDonorGrantController extends Controller
 
             $this->syncFrameworksAndWorkplans($project, $grant, $donor, $relationNo, $data['frameworks'] ?? [], $data['workplans'] ?? [], $fiscalYearId);
             foreach ($data['budgets'] ?? [] as $budget) {
+                $budget = $this->resolveBudgetLineMasterValues($budget);
                 BudgetLine::create($this->budgetLineDefaults(array_merge($budget, [
                     'project_id' => $project->id,
                     'relation_no' => $relationNo,
