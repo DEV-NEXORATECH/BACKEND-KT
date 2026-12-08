@@ -695,15 +695,16 @@ class ApprovalCenterController extends Controller
                     ->progressFor($moduleMap[$item['module']], $entity, $user, $includeAllConfiguredSteps);
                 $item['current_approval_stage'] = $item['approval_progress']['current_stage'];
                 $item['current_approval_level'] = $item['approval_progress']['current_level'];
-                if ($item['module'] === 'expense') {
-                    $item['can_act'] = match ($item['status']) {
-                        'submitted' => $user->hasAnyPermission(['expense.approve', 'expenses.approve'])
-                            || (bool) ($item['approval_progress']['can_approve'] ?? false),
+                $item['can_act'] = $item['module'] === 'expense'
+                    ? match ($item['status']) {
+                        // A submitted expense is actionable only for the
+                        // approver assigned to the active workflow level.
+                        'submitted' => (bool) ($item['approval_progress']['can_approve'] ?? false),
                         'approved' => $user->hasPermission('expense.verify'),
                         'verified' => $user->hasPermission('expense.approve'),
                         default => false,
-                    };
-                }
+                    }
+                    : (bool) ($item['approval_progress']['can_approve'] ?? false);
             }
             return $item;
         })->sortByDesc('created_at')->values();
