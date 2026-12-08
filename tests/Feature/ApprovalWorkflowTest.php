@@ -99,6 +99,19 @@ class ApprovalWorkflowTest extends TestCase
 
         $this->assertSame([2, 4], collect($progress['configured_steps'])->pluck('level')->all());
         $this->assertSame([$approver->name, $approver->name], collect($progress['configured_steps'])->pluck('approvers')->flatten(1)->pluck('name')->all());
+
+        $expense->forceFill([
+            'request_number' => 'EXP-WF-PREVIEW',
+            'expense_type' => 'reimbursement',
+            'request_date' => '2026-09-23',
+            'description' => 'Approval preview detail regression',
+            'status' => 'draft',
+        ])->save();
+        app(ApprovalWorkflowService::class)->start('expense', $expense, 500, $requester->id);
+        $detailProgress = app(ApprovalWorkflowService::class)->progressFor('expense', $expense->fresh(), $requester, true);
+
+        $this->assertSame([2, 4], collect($detailProgress['configured_steps'])->pluck('level')->all());
+        $this->assertSame(['current', 'upcoming'], collect($detailProgress['configured_steps'])->pluck('status')->all());
     }
 
     private function role(string $name, array $permissions): Role

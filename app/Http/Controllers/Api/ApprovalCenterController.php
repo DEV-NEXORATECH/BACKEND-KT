@@ -146,6 +146,8 @@ class ApprovalCenterController extends Controller
     public function pending(Request $request): JsonResponse
     {
         $user = $request->user();
+        $includeHistory = $request->boolean('include_history');
+        $includeAllConfiguredSteps = $request->boolean('include_all_configured_steps');
         $roleSlug = strtolower((string) ($user->role?->slug ?? ''));
         $isSuperAdmin = in_array($roleSlug, ['super-admin', 'super_admin', 'superadmin'], true) || (bool) ($user->is_super_admin ?? false);
         $moduleFilter = $request->query('module');
@@ -248,7 +250,9 @@ class ApprovalCenterController extends Controller
                     // Submitted items need workflow approval; approved items
                     // need Finance verification; verified items need Finance
                     // Manager acknowledgement.
-                    ->whereIn('status', ['submitted', 'approved', 'verified'])
+                    ->whereIn('status', $includeHistory
+                        ? ['submitted', 'approved', 'verified', 'rejected', 'returned', 'returned_for_revision']
+                        : ['submitted', 'approved', 'verified'])
                     ->latest('id')
                     ->get()
                     ->map(fn (ExpenseRequest $exp) => [
@@ -682,13 +686,13 @@ class ApprovalCenterController extends Controller
                 return isset($allowedRuns[$key]);
             }
             return $hasModulePermission($item['module']);
-        })->map(function (array $item) use ($moduleMap, $typeMap, $user) {
+        })->map(function (array $item) use ($moduleMap, $typeMap, $user, $includeAllConfiguredSteps) {
             if (! isset($moduleMap[$item['module']])) return $item;
             $type = $item['entity_type'] ?? $typeMap[$item['module']];
             $entity = $type::withoutGlobalScope('fiscal_year_context')->find($item['id']);
             if ($entity) {
                 $item['approval_progress'] = app(\App\Services\Approval\ApprovalWorkflowService::class)
-                    ->progressFor($moduleMap[$item['module']], $entity, $user);
+                    ->progressFor($moduleMap[$item['module']], $entity, $user, $includeAllConfiguredSteps);
                 $item['current_approval_stage'] = $item['approval_progress']['current_stage'];
                 $item['current_approval_level'] = $item['approval_progress']['current_level'];
                 if ($item['module'] === 'expense') {
