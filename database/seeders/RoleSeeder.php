@@ -25,6 +25,7 @@ class RoleSeeder extends Seeder
             ['name' => 'Approve expenses', 'slug' => 'expenses.approve'],
             ['name' => 'View accounting', 'slug' => 'accounting.view'],
             ['name' => 'View reports', 'slug' => 'reports.view'],
+            ['name' => 'View all reports', 'slug' => 'reports.view_all'],
             ['name' => 'Manage reports', 'slug' => 'reports.manage'],
             ['name' => 'Export reports', 'slug' => 'reports.export'],
             ['name' => 'Manage administration', 'slug' => 'administration.manage'],

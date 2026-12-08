@@ -17,6 +17,10 @@ class DataScopeService
             return true;
         }
 
+        if ($user->hasPermission('reports.view_all')) {
+            return true;
+        }
+
         if (! empty($overridePermissions)) {
             return $user->hasAnyPermission($overridePermissions);
         }

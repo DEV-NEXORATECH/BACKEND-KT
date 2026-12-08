@@ -114,6 +114,18 @@ class SecurityDataScopeTest extends TestCase
             ->assertJsonCount(0, 'donors');
     }
 
+    public function test_reports_view_all_permission_allows_organisation_report_scope(): void
+    {
+        [$userA, $userB] = $this->usersWithRole(['dashboard.view', 'reports.view', 'reports.view_all']);
+
+        $response = $this->actingAs($userB, 'sanctum')
+            ->getJson('/api/v1/reports/summary?end_date=2026-09-30')
+            ->assertOk();
+
+        $this->assertIsArray($response->json('scope'));
+        $this->assertNotSame('personal', $response->json('scope'));
+    }
+
     public function test_security_headers_are_applied(): void
     {
         $this->getJson('/api/health')
