@@ -112,6 +112,30 @@ class ExpenseWorkflowTest extends TestCase
             ->assertOk()->assertDownload('receipt.pdf');
     }
 
+    public function test_download_attachment_uses_filtered_index_for_legacy_placeholders(): void
+    {
+        Storage::fake('local');
+        [$user, $budgetLine, $category] = $this->fixture();
+
+        $expenseId = $this->actingAs($user, 'sanctum')->postJson('/api/v1/expenses/requests', [
+            'expense_type' => 'reimbursement',
+            'request_date' => '2026-09-20',
+            'description' => 'Legacy attachment index regression',
+            'attachments' => ['receipt.pdf'],
+            'lines' => [['expense_category_id' => $category->id, 'budget_line_id' => $budgetLine->id, 'description' => 'Transport', 'amount' => 10]],
+        ])->assertCreated()->json('data.id');
+
+        $path = "expense-attachments/{$expenseId}/real-receipt.pdf";
+        Storage::disk('local')->put($path, '%PDF-1.4 test');
+        \App\Models\Expense\ExpenseRequest::findOrFail($expenseId)->update([
+            'attachments' => ['receipt.pdf', $path],
+        ]);
+
+        $this->get("/api/v1/expenses/requests/{$expenseId}/attachments/0")
+            ->assertOk()
+            ->assertDownload('real-receipt.pdf');
+    }
+
     public function test_expense_payment_uses_new_fx_rate_and_preserves_request_snapshot(): void
     {
         [$user, $budgetLine, $category, $bank] = $this->fixture();

@@ -505,8 +505,19 @@ class ExpenseRequestController extends Controller
     public function downloadAttachment(Request $request, ExpenseRequest $expenseRequest, int $index): StreamedResponse
     {
         $this->authorizeScope($request, $expenseRequest);
-        $path = $expenseRequest->attachments[$index] ?? null;
         $prefix = "expense-attachments/{$expenseRequest->id}/";
+        // Keep the download index aligned with the filtered attachment list
+        // returned by format(). Older requests can still contain client-side
+        // filename placeholders before the real stored file.
+        $path = collect((array) $expenseRequest->attachments)
+            ->filter(function ($attachment) use ($prefix) {
+                $candidate = is_array($attachment) ? ($attachment['path'] ?? null) : $attachment;
+                return is_string($candidate)
+                    && str_starts_with($candidate, $prefix)
+                    && Storage::disk('local')->exists($candidate);
+            })
+            ->values()
+            ->get($index);
         if (! is_string($path) || ! str_starts_with($path, $prefix) || ! Storage::disk('local')->exists($path)) {
             abort(Response::HTTP_NOT_FOUND, 'Attachment not found.');
         }
