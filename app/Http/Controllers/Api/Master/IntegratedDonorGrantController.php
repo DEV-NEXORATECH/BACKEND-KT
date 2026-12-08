@@ -31,6 +31,15 @@ use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 
 class IntegratedDonorGrantController extends Controller
 {
+    private function generateIntegratedProjectCode(): string
+    {
+        do {
+            $code = 'PRJ-' . Str::upper((string) Str::ulid());
+        } while (Project::withoutGlobalScope('fiscal_year_context')->where('code', $code)->exists());
+
+        return $code;
+    }
+
     private function donorRelationNo(array $donor): string
     {
         $code = strtoupper(trim((string) ($donor['code'] ?? '')));
@@ -966,6 +975,11 @@ class IntegratedDonorGrantController extends Controller
         }
 
         $currentProject = $currentGrant?->projects()->withoutGlobalScope('fiscal_year_context')->first();
+        $projectPayload = (array) $request->input('project', []);
+        if (blank($projectPayload['code'] ?? null)) {
+            $projectPayload['code'] = $currentProject?->code ?? $this->generateIntegratedProjectCode();
+            $request->merge(['project' => $projectPayload]);
+        }
 
         $ignoreGrantId = $currentGrant?->id;
         if (! $ignoreGrantId && $reqRelationNo) {
@@ -1180,6 +1194,11 @@ class IntegratedDonorGrantController extends Controller
             $existingGrantId = GrantAgreement::withoutGlobalScope('fiscal_year_context')
                 ->where('grant_no', $request->input('grant.grant_no'))
                 ->value('id');
+        }
+        $projectPayload = (array) $request->input('project', []);
+        if (blank($projectPayload['code'] ?? null)) {
+            $projectPayload['code'] = $this->generateIntegratedProjectCode();
+            $request->merge(['project' => $projectPayload]);
         }
         $data = $request->validate([
             'relation_no' => 'nullable|string|max:100',
