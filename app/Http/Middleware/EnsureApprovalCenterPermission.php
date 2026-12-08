@@ -19,7 +19,7 @@ class EnsureApprovalCenterPermission
             'accounting.journal.review', 'accounting.journal.post', 'ap.post', 'ap.pay',
             'ar.post', 'ar.receive', 'timesheet.approve', 'tax.manage', 'tax.approve',
             'banking.view', 'banking.reconcile', 'expense.submit', 'settings.manage',
-            'accounting.period.close', 'budget.approve', 'asset.capitalize', 'asset.dispose',
+            'expense.verify', 'accounting.period.close', 'budget.approve', 'asset.capitalize', 'asset.dispose',
             'expense.pay',
         ];
 

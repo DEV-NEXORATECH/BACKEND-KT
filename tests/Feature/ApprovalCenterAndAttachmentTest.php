@@ -57,6 +57,29 @@ class ApprovalCenterAndAttachmentTest extends TestCase
         $this->assertEquals('approved', $expense->fresh()->status);
     }
 
+    public function test_approval_center_includes_finance_verification_items_for_verifiers(): void
+    {
+        $role = Role::create(['name' => 'Expense Verifier', 'slug' => 'expense-verifier']);
+        $role->permissions()->attach(Permission::create(['name' => 'Verify expense', 'slug' => 'expense.verify']));
+        $user = User::factory()->create(['role_id' => $role->id]);
+        $expense = ExpenseRequest::create([
+            'request_number' => 'EXP-VERIFY-001',
+            'requester_id' => $user->id,
+            'expense_type' => 'reimbursement',
+            'request_date' => '2026-09-23',
+            'description' => 'Expense awaiting finance verification',
+            'status' => 'approved',
+            'total_amount' => 500,
+        ]);
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/v1/approval-center/pending?module=expense')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $expense->id)
+            ->assertJsonPath('data.0.status', 'approved')
+            ->assertJsonPath('data.0.can_act', true);
+    }
+
     public function test_universal_attachment_upload_and_download(): void
     {
         Storage::fake('local');

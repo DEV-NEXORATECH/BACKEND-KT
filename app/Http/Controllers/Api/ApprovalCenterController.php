@@ -192,7 +192,7 @@ class ApprovalCenterController extends Controller
             'payment' => ExpenseRequest::class,
         ];
         $modulePermissions = [
-            'expense' => ['expense.approve', 'expenses.approve', 'expenses-approvals.view'],
+            'expense' => ['expense.approve', 'expenses.approve', 'expense.verify', 'expenses-approvals.view'],
             'pr' => ['procurement.pr.approve'],
             'po' => ['procurement.po.approve'],
             'cba' => ['procurement.cba.approve'],
@@ -245,10 +245,10 @@ class ApprovalCenterController extends Controller
         if (! $moduleFilter || $moduleFilter === 'expense') {
             if ($canQueryModule('expense')) {
                 $expenses = ExpenseRequest::with(['requester', 'project', 'department'])
-                    // Finance Verification owns the submitted queue. The
-                    // Approval Center only receives expenses after Finance
-                    // has verified them.
-                    ->whereIn('status', ['submitted', 'verified'])
+                    // Submitted items need workflow approval; approved items
+                    // need Finance verification; verified items need Finance
+                    // Manager acknowledgement.
+                    ->whereIn('status', ['submitted', 'approved', 'verified'])
                     ->latest('id')
                     ->get()
                     ->map(fn (ExpenseRequest $exp) => [
@@ -691,6 +691,15 @@ class ApprovalCenterController extends Controller
                     ->progressFor($moduleMap[$item['module']], $entity, $user);
                 $item['current_approval_stage'] = $item['approval_progress']['current_stage'];
                 $item['current_approval_level'] = $item['approval_progress']['current_level'];
+                if ($item['module'] === 'expense') {
+                    $item['can_act'] = match ($item['status']) {
+                        'submitted' => $user->hasAnyPermission(['expense.approve', 'expenses.approve'])
+                            || (bool) ($item['approval_progress']['can_approve'] ?? false),
+                        'approved' => $user->hasPermission('expense.verify'),
+                        'verified' => $user->hasPermission('expense.approve'),
+                        default => false,
+                    };
+                }
             }
             return $item;
         })->sortByDesc('created_at')->values();
@@ -769,7 +778,10 @@ class ApprovalCenterController extends Controller
                 continue;
             }
             $permission = $this->approvalPermission($item['module']);
-            if (! $request->user()->hasPermission($permission)
+            $hasDirectPermission = $item['module'] === 'expense'
+                ? $request->user()->hasAnyPermission(['expense.approve', 'expenses.approve'])
+                : $request->user()->hasPermission($permission);
+            if (! $hasDirectPermission
                 && ! $this->canApproveAsAssignedWorkflowApprover($item['module'], (int) $item['id'], $request->user())) {
                 abort(403, "Tidak memiliki permission {$permission} untuk approval {$item['module']}.");
             }
@@ -803,15 +815,6 @@ class ApprovalCenterController extends Controller
                         $exp = ExpenseRequest::find($id);
                         if ($exp) {
                             if ($action === 'approve') {
-                                // Legacy requests submitted before the
-                                // Finance-verification stage have no workflow
-                                // run. Verify them through the official domain
-                                // method before applying approval.
-                                if ($exp->status === 'submitted'
-                                    && ! ApprovalWorkflowRun::query()->where('module', 'expense')->where('approvable_type', ExpenseRequest::class)->where('approvable_id', $exp->id)->exists()) {
-                                    $expenseController->verify($request, $exp);
-                                    $exp->refresh();
-                                }
                                 $expenseController->approve($request, $exp, app(\App\Services\Budget\BudgetMonitoringService::class), app(\App\Services\Settings\SystemPolicyService::class), app(\App\Services\Approval\ApprovalWorkflowService::class));
                             } else {
                                 $expenseController->reject($request, $exp);
