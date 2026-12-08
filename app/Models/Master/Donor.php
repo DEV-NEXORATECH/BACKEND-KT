@@ -26,7 +26,8 @@ class Donor extends Model
 
     public function getRelationNumberAttribute(): string
     {
-        return $this->id ? 'KT-DNR-'.str_pad((string) $this->id, 4, '0', STR_PAD_LEFT) : 'KT-DNR-0000';
+        $code = preg_replace('/[^A-Z0-9]+/', '', strtoupper(trim((string) $this->code))) ?: '';
+        return $code !== '' ? 'D'.$code : '';
     }
 
     protected static function booted(): void

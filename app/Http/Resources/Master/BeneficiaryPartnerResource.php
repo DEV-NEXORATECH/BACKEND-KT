@@ -14,6 +14,7 @@ class BeneficiaryPartnerResource extends JsonResource
     {
         return array_merge(parent::toArray($request), [
             'contact_person' => $this->pic_name,
+            'relation_number' => $this->relation_number,
         ]);
     }
 }

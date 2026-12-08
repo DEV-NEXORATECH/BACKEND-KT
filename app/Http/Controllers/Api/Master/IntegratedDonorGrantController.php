@@ -31,11 +31,25 @@ use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 
 class IntegratedDonorGrantController extends Controller
 {
+    private function donorRelationNo(array $donor): string
+    {
+        $code = strtoupper(trim((string) ($donor['code'] ?? '')));
+        $name = trim((string) ($donor['name'] ?? ''));
+        $code = preg_replace('/[^A-Z0-9]+/', '', $code) ?: '';
+
+        return $code !== '' && $name !== '' ? 'D'.$code : '';
+    }
+
     private function resolveRelationNo(array $data, ?GrantAgreement $grant = null): string
     {
+        $generated = $this->donorRelationNo((array) ($data['donor'] ?? []));
+        if ($generated !== '') {
+            return $generated;
+        }
+
         $relationNo = trim((string) ($data['relation_no'] ?? $grant?->relation_no ?? ''));
 
-        return $relationNo !== '' ? Str::upper($relationNo) : 'KT-REL-'.Str::upper((string) Str::uuid());
+        return $relationNo !== '' ? Str::upper($relationNo) : '';
     }
 
     private function findDonorAcrossFiscalYears(int|string $donorId): Donor
@@ -617,8 +631,8 @@ class IntegratedDonorGrantController extends Controller
         $headers = ['relation_no', 'donor_code', 'donor_name', 'donor_type', 'lead_applicant', 'donor_country', 'donor_contact_person', 'donor_email', 'donor_phone', 'grant_no', 'agreement_no', 'agreement_date', 'grant_name', 'grant_value', 'currency_code', 'grant_status', 'grant_start_date', 'grant_end_date', 'reporting_period', 'donor_fiscal_calendar', 'terms_conditions', 'programme_code', 'programme_name', 'project_code', 'project_name', 'project_theme', 'project_manager_pic', 'project_start_date', 'project_end_date', 'project_budget', 'project_status', 'Import Note'];
         $year = now()->year;
         $rows = [
-            ["KT-REL-D1-G1-P1", 'DONOR-A', 'Ford Foundation', 'Foundation', 'Environmental Funders Network', 'United States', 'Jane Smith', 'jane.smith@example.org', '+1 202 555 0100', 'GRANT-A1', 'AGR-FF-'.$year.'-001', "{$year}-01-01", 'EUDR Traceability Programme', 1000000000, 'IDR', 'active', "{$year}-01-01", "{$year}-12-31", 'Quarterly', 'JAN_DEC', 'Financial and narrative reports required every quarter.', 'PROG-EUDR', 'Sustainable Commodities', 'PROJECT-A1', 'Traceability EUDR', 'Forest Governance', 'Denny Bhatara', "{$year}-01-01", "{$year}-12-31", 600000000, 'active', 'CONTOH DATA UTAMA: donor baru + grant baru + project pertama.'],
-            ["KT-REL-D1-G1-P2", 'DONOR-A', 'Ford Foundation', 'Foundation', 'Environmental Funders Network', 'United States', 'Jane Smith', 'jane.smith@example.org', '+1 202 555 0100', 'GRANT-A1', 'AGR-FF-'.$year.'-001', "{$year}-01-01", 'EUDR Traceability Programme', 1000000000, 'IDR', 'active', "{$year}-01-01", "{$year}-12-31", 'Quarterly', 'JAN_DEC', 'Financial and narrative reports required every quarter.', 'PROG-EUDR', 'Sustainable Commodities', 'PROJECT-A2', 'Smallholder Support', 'Community Capacity', 'Rika Putri', "{$year}-04-01", "{$year}-12-31", 400000000, 'active', 'CONTOH TAMBAH PROJECT: donor dan grant sama, project_code baru.'],
+            ["D620001", '620001', 'Ford Foundation', 'Foundation', 'Environmental Funders Network', 'United States', 'Jane Smith', 'jane.smith@example.org', '+1 202 555 0100', 'GRANT-A1', 'AGR-FF-'.$year.'-001', "{$year}-01-01", 'EUDR Traceability Programme', 1000000000, 'IDR', 'active', "{$year}-01-01", "{$year}-12-31", 'Quarterly', 'JAN_DEC', 'Financial and narrative reports required every quarter.', 'PROG-EUDR', 'Sustainable Commodities', 'PROJECT-A1', 'Traceability EUDR', 'Forest Governance', 'Denny Bhatara', "{$year}-01-01", "{$year}-12-31", 600000000, 'active', 'CONTOH DATA UTAMA: donor baru + grant baru + project pertama.'],
+            ["D620001", '620001', 'Ford Foundation', 'Foundation', 'Environmental Funders Network', 'United States', 'Jane Smith', 'jane.smith@example.org', '+1 202 555 0100', 'GRANT-A1', 'AGR-FF-'.$year.'-001', "{$year}-01-01", 'EUDR Traceability Programme', 1000000000, 'IDR', 'active', "{$year}-01-01", "{$year}-12-31", 'Quarterly', 'JAN_DEC', 'Financial and narrative reports required every quarter.', 'PROG-EUDR', 'Sustainable Commodities', 'PROJECT-A2', 'Smallholder Support', 'Community Capacity', 'Rika Putri', "{$year}-04-01", "{$year}-12-31", 400000000, 'active', 'CONTOH TAMBAH PROJECT: donor dan grant sama, project_code baru.'],
         ];
         $spreadsheet = new Spreadsheet();
         $sheet = $spreadsheet->getActiveSheet();
@@ -677,20 +691,20 @@ class IntegratedDonorGrantController extends Controller
                 ['terms_conditions', 'Quarterly financial and narrative reports.', 'Tidak', 'Syarat dan ketentuan'],
             ],
             'D Framework Workplan' => [
-                ['Field', 'Contoh', 'Wajib', 'Keterangan'], ['relation_no', 'KT-REL-D1-G1-P1', 'Ya', 'Relasi project'],
+                ['Field', 'Contoh', 'Wajib', 'Keterangan'], ['relation_no', 'D620001', 'Ya', 'Relasi donor/project'],
                 ['level', 'output', 'Ya', 'impact/outcome/output/activity'], ['code', 'OUT-1', 'Ya', 'Kode logframe'],
                 ['description', 'Traceability system adopted', 'Ya', 'Deskripsi output/activity'], ['indicator', '5 organizations using system', 'Tidak', 'Indikator'],
                 ['baseline', '0 organizations', 'Tidak', 'Nilai awal'], ['target', '5 organizations', 'Tidak', 'Target'],
                 ['start_date', "{$year}-02-01", 'Tidak', 'Mulai activity'], ['end_date', "{$year}-03-31", 'Tidak', 'Selesai activity'],
             ],
             'E Project Budget' => [
-                ['Field', 'Contoh', 'Wajib', 'Keterangan'], ['relation_no', 'KT-REL-D1-G1-P1', 'Ya', 'Relasi project'],
+                ['Field', 'Contoh', 'Wajib', 'Keterangan'], ['relation_no', 'D620001', 'Ya', 'Relasi donor/project'],
                 ['line_code', 'BL-001', 'Ya', 'Kode budget line'], ['description', 'Workshop and training', 'Ya', 'Uraian item belanja'],
                 ['budget_category_code', 'BCAT-100', 'Ya', 'Kategori biaya'], ['quantity', 2, 'Tidak', 'Jumlah'],
                 ['unit_price', 75000000, 'Tidak', 'Harga satuan'], ['total_amount', 150000000, 'Ya', 'Total budget'], ['coa_code', '5100', 'Tidak', 'COA biaya'],
             ],
             'F Donor Reporting' => [
-                ['Field', 'Contoh', 'Wajib', 'Keterangan'], ['relation_no', 'KT-REL-D1-G1-P1', 'Ya', 'Relasi grant/project'],
+                ['Field', 'Contoh', 'Wajib', 'Keterangan'], ['relation_no', 'D620001', 'Ya', 'Relasi donor/project'],
                 ['report_type', 'Financial Report', 'Ya', 'Tipe laporan'], ['period_label', 'Q1 '.$year, 'Ya', 'Label periode'],
                 ['due_date', "{$year}-04-15", 'Ya', 'Jatuh tempo'], ['status', 'upcoming', 'Tidak', 'Status laporan'],
                 ['reminder_days', 14, 'Tidak', 'Hari pengingat'], ['notes', 'Quarterly financial report', 'Tidak', 'Catatan'],
@@ -959,7 +973,7 @@ class IntegratedDonorGrantController extends Controller
         }
 
         $data = $request->validate([
-            'relation_no' => ['nullable', 'string', 'max:100', Rule::unique('grant_agreements', 'relation_no')->ignore($ignoreGrantId)],
+            'relation_no' => 'nullable|string|max:100',
             'donor' => 'required|array', 'donor.code' => 'required|string|max:30', 'donor.name' => 'required|string|max:150', 'donor.type' => 'required|string|max:50', 'donor.lead_applicant' => 'nullable|string|max:150', 'donor.country' => 'nullable|string|max:100', 'donor.contact_person' => 'nullable|string|max:100', 'donor.email' => 'nullable|email|max:150', 'donor.phone' => 'nullable|string|max:50',
             'grant' => 'required|array',
             'grant.id' => 'nullable|integer',
@@ -1167,14 +1181,8 @@ class IntegratedDonorGrantController extends Controller
                 ->where('grant_no', $request->input('grant.grant_no'))
                 ->value('id');
         }
-        if (! $existingGrantId && $request->filled('relation_no')) {
-            $existingGrantId = GrantAgreement::withoutGlobalScope('fiscal_year_context')
-                ->where('relation_no', $request->input('relation_no'))
-                ->value('id');
-        }
-
         $data = $request->validate([
-            'relation_no' => ['nullable', 'string', 'max:100', Rule::unique('grant_agreements', 'relation_no')->ignore($existingGrantId)],
+            'relation_no' => 'nullable|string|max:100',
             'donor' => 'required|array',
             'donor.id' => 'nullable|integer|exists:donors,id',
             'donor.code' => 'required|string|max:30|unique:donors,code,' . ((int) $request->input('donor.id')),

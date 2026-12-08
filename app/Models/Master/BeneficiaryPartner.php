@@ -20,6 +20,14 @@ class BeneficiaryPartner extends Model
         'is_active' => 'boolean',
     ];
 
+    protected $appends = ['relation_number'];
+
+    public function getRelationNumberAttribute(): string
+    {
+        $code = preg_replace('/[^A-Z0-9]+/', '', strtoupper(trim((string) $this->code))) ?: '';
+        return $code !== '' ? 'P'.$code : '';
+    }
+
     protected static function booted(): void
     {
         static::created(function (self $partner): void {
