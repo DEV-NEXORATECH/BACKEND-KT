@@ -73,6 +73,34 @@ class ApprovalWorkflowTest extends TestCase
         $this->assertSame([], $progress['steps']);
     }
 
+    public function test_expense_preview_shows_all_non_requester_configured_levels(): void
+    {
+        ApprovalMatrix::query()->delete();
+        $requesterRole = $this->role('Preview Requester', ['expense.submit']);
+        $approverRole = $this->role('Preview Approver', ['expense.approve']);
+        $requester = User::factory()->create(['role_id' => $requesterRole->id]);
+        $approver = User::factory()->create(['role_id' => $approverRole->id]);
+
+        ApprovalMatrix::create([
+            'module' => 'expense', 'level' => 1, 'min_amount' => 178000000,
+            'max_amount' => null, 'user_id' => $requester->id, 'is_active' => true,
+        ]);
+        ApprovalMatrix::create([
+            'module' => 'expense', 'level' => 2, 'min_amount' => 0,
+            'role_id' => $approverRole->id, 'is_active' => true,
+        ]);
+        ApprovalMatrix::create([
+            'module' => 'expense', 'level' => 4, 'min_amount' => 267000000,
+            'role_id' => $approverRole->id, 'is_active' => true,
+        ]);
+
+        $expense = new ExpenseRequest(['requester_id' => $requester->id]);
+        $progress = app(ApprovalWorkflowService::class)->previewFor('expense', $expense, 500, $requester, true);
+
+        $this->assertSame([2, 4], collect($progress['configured_steps'])->pluck('level')->all());
+        $this->assertSame([$approver->name, $approver->name], collect($progress['configured_steps'])->pluck('approvers')->flatten(1)->pluck('name')->all());
+    }
+
     private function role(string $name, array $permissions): Role
     {
         $role = Role::firstOrCreate(['slug' => str($name)->slug()->toString()], ['name' => $name]);

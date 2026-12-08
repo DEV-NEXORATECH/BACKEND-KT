@@ -15,9 +15,9 @@ use Illuminate\Validation\ValidationException;
 
 class ApprovalWorkflowService
 {
-    private function eligibleMatricesFor(string $module, Model $entity, float $amount, ?int $submittedBy = null)
+    private function eligibleMatricesFor(string $module, Model $entity, float $amount, ?int $submittedBy = null, bool $filterByAmount = true)
     {
-        $matrices = $this->matricesFor($module, $entity, $amount);
+        $matrices = $this->matricesFor($module, $entity, $amount, $filterByAmount);
         $requesterId = $submittedBy ?? $entity->getAttribute('submitted_by');
         if ($requesterId) {
             $requester = User::with('employee')->find($requesterId);
@@ -107,17 +107,18 @@ class ApprovalWorkflowService
         return $this->eligibleMatricesFor($module, $entity, $amount)->isNotEmpty();
     }
 
-    public function previewFor(string $module, Model $entity, float $amount, ?User $viewer = null): array
+    public function previewFor(string $module, Model $entity, float $amount, ?User $viewer = null, bool $includeAllConfiguredSteps = false): array
     {
         $submittedBy = $entity->getAttribute('submitted_by')
             ?: $entity->getAttribute('created_by')
             ?: $viewer?->id;
-        $matrices = $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy);
+        $matrices = $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy, ! $includeAllConfiguredSteps);
+        $eligibleMatrices = $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy);
         $firstMatrix = $matrices->first();
 
         return [
             'status' => 'not_started',
-            'requires_approval' => $matrices->isNotEmpty(),
+            'requires_approval' => $eligibleMatrices->isNotEmpty(),
             'configured_stages_count' => $matrices->count(),
             'configured_stage' => $firstMatrix
                 ? ($firstMatrix->approver_title ?: ($firstMatrix->role?->name ?: 'Approval Level '.$firstMatrix->level))
@@ -834,7 +835,7 @@ class ApprovalWorkflowService
         return $sources;
     }
 
-    private function matricesFor(string $module, Model $entity, float $amount)
+    private function matricesFor(string $module, Model $entity, float $amount, bool $filterByAmount = true)
     {
         $fiscalYearId = $this->resolveEntityFiscalYearId($entity);
 
@@ -866,6 +867,10 @@ class ApprovalWorkflowService
             // This keeps Abil project-only and prevents Denny's internal chain
             // from being merged into project approvals.
             $matrixQuery->where('project_id', $projectId);
+        }
+
+        if (! $filterByAmount) {
+            return $matrixQuery->orderBy('level')->orderBy('id')->get();
         }
 
         $highestLevel = (clone $matrixQuery)

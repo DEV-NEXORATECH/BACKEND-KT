@@ -272,6 +272,7 @@ class ExpenseRequestController extends Controller
             'donor_id' => ['nullable', 'integer', 'exists:donors,id'],
             'department_id' => ['nullable', 'integer', 'exists:departments,id'],
             'total_amount' => ['required', 'numeric', 'min:0'],
+            'include_all_configured_steps' => ['sometimes', 'boolean'],
         ]);
 
         $expense = new ExpenseRequest();
@@ -287,6 +288,7 @@ class ExpenseRequestController extends Controller
             $expense,
             (float) $data['total_amount'],
             $request->user(),
+            (bool) ($data['include_all_configured_steps'] ?? false),
         );
 
         return response()->json(['success' => true, 'data' => $progress], Response::HTTP_OK);
