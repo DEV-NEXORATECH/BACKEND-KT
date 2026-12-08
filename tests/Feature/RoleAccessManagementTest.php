@@ -89,4 +89,20 @@ class RoleAccessManagementTest extends TestCase
         $this->assertTrue($targetRole->fresh()->menus()->whereKey($menu->id)->exists());
         $this->assertTrue($targetRole->fresh()->permissions()->whereKey($permission->id)->exists());
     }
+
+    public function test_role_seeder_grants_expense_create_and_submit_to_finance_officer_and_alias(): void
+    {
+        $this->seed(\Database\Seeders\RoleSeeder::class);
+
+        foreach (['finance-officer', 'finance'] as $slug) {
+            $role = Role::where('slug', $slug)->first();
+            $this->assertNotNull($role, "Role {$slug} should exist after seeding.");
+            foreach (['dashboard.view', 'expense.view', 'expense.create', 'expense.submit', 'expense.approve'] as $permSlug) {
+                $this->assertTrue(
+                    $role->permissions()->where('slug', $permSlug)->exists(),
+                    "Role {$slug} should have {$permSlug} permission."
+                );
+            }
+        }
+    }
 }
