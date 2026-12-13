@@ -717,7 +717,7 @@ abstract class BaseMasterController extends Controller
 
                 try {
                     // Generate code right before database insert to guarantee atomicity and avoid wasting codes
-                    $payload['code'] = app(\App\Services\Master\VendorCodeGeneratorService::class)->generate();
+                    $payload['code'] = app(\App\Services\Master\VendorCodeGeneratorService::class)->generate($payload['name'] ?? null);
                     \App\Models\Master\Vendor::create($payload);
 
                     $seen[$nameKey] = true;

@@ -35,7 +35,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 class ExpenseRequestController extends Controller
 {
-    private array $with = ['requester.employee', 'verifiedBy.employee', 'approvedBy.employee', 'payments', 'fiscalYear:id,year,name', 'donor:id,code,name', 'secondDonor:id,code,name', 'grantAgreement', 'program:id,code,name', 'secondProgram:id,code,name', 'project:id,code,name', 'department:id,code,name', 'fundingSource:id,code,name', 'documentType:id,code,name', 'tax:id,code,name', 'parentExpenseRequest:id,request_number,total_amount,paid_amount,settlement_due_date', 'fundings.donor:id,code,name', 'fundings.program:id,code,name', 'fundings.budgetLine:id,line_code,description,gl_account_id,activity_id,sub_output_code,budget_category_id,project_id,grant_agreement_id', 'fundings.budgetLine.grantAgreement:id,donor_id', 'fundings.budgetLine.activity:id,project_id,code,name,target_output', 'fundings.budgetLine.budgetCategory:id,code,name', 'fundings.budgetLine.glAccount:id,code,name', 'lines.expenseCategory:id,code,name,default_gl_account_id', 'lines.budgetLine:id,line_code,description,gl_account_id,activity_id,sub_output_code,budget_category_id,project_id,grant_agreement_id', 'lines.budgetLine.grantAgreement:id,donor_id', 'lines.budgetLine.activity:id,project_id,code,name,target_output', 'lines.budgetLine.budgetCategory:id,code,name', 'lines.budgetLine.glAccount:id,code,name'];
+    private array $with = ['requester.employee', 'verifiedBy.employee', 'approvedBy.employee', 'payments', 'fiscalYear:id,year,name', 'donor:id,code,name', 'secondDonor:id,code,name', 'grantAgreement', 'program:id,code,name', 'secondProgram:id,code,name', 'project:id,code,name', 'department:id,code,name', 'fundingSource:id,code,name', 'documentType:id,code,name', 'tax:id,code,name', 'parentExpenseRequest:id,request_number,total_amount,paid_amount,settlement_due_date,project_id', 'parentExpenseRequest.project:id,code,name', 'fundings.donor:id,code,name', 'fundings.program:id,code,name', 'fundings.budgetLine:id,line_code,description,gl_account_id,activity_id,sub_output_code,budget_category_id,project_id,grant_agreement_id', 'fundings.budgetLine.project:id,code,name', 'fundings.budgetLine.grantAgreement:id,donor_id', 'fundings.budgetLine.activity:id,project_id,code,name,target_output', 'fundings.budgetLine.budgetCategory:id,code,name', 'fundings.budgetLine.glAccount:id,code,name', 'lines.expenseCategory:id,code,name,default_gl_account_id', 'lines.budgetLine:id,line_code,description,gl_account_id,activity_id,sub_output_code,budget_category_id,project_id,grant_agreement_id', 'lines.budgetLine.project:id,code,name', 'lines.budgetLine.grantAgreement:id,donor_id', 'lines.budgetLine.activity:id,project_id,code,name,target_output', 'lines.budgetLine.budgetCategory:id,code,name', 'lines.budgetLine.glAccount:id,code,name'];
 
     public function paymentTypes(): JsonResponse
     {
@@ -1349,6 +1349,22 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
     private function format(ExpenseRequest $expense): array
     {
         $expense->loadMissing($this->with);
+        $project = $expense->project;
+        if (! $project && $expense->relationLoaded('fundings')) {
+            $project = $expense->fundings
+                ->map(fn ($funding) => $funding->budgetLine?->project)
+                ->filter()
+                ->first();
+        }
+        if (! $project && $expense->relationLoaded('lines')) {
+            $project = $expense->lines
+                ->map(fn ($line) => $line->budgetLine?->project)
+                ->filter()
+                ->first();
+        }
+        if (! $project) {
+            $project = $expense->parentExpenseRequest?->project;
+        }
         $approvalHistory = ApprovalWorkflowRun::query()
             ->with(['actions.actionBy.employee', 'actions.approvalMatrix.role'])
             ->where(['module' => 'expense', 'approvable_type' => ExpenseRequest::class, 'approvable_id' => $expense->id])
@@ -1466,8 +1482,10 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
                     'is_image' => $isImage,
                 ];
             })->values()->all(),
-            'project_id' => $expense->project_id,
-            'project_name' => $expense->project?->name,
+            'project' => $project ? ['id' => $project->id, 'code' => $project->code, 'name' => $project->name] : null,
+            'project_id' => $project?->id ?: $expense->project_id,
+            'project_name' => $project?->name ?: $project?->code,
+            'project_code' => $project?->code,
             'department_name' => $expense->department?->name,
             'expense_type' => $expense->expense_type,
             'payment_type' => $expense->payment_type ?? 'Transfer',

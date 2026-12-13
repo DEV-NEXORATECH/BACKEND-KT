@@ -223,6 +223,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('journals/{journal}', [JournalController::class, 'show'])->middleware('permission:accounting.journal.view');
         Route::put('journals/{journal}', [JournalController::class, 'update'])->middleware('permission:accounting.journal.update');
         Route::delete('journals/{journal}', [JournalController::class, 'destroy'])->middleware('permission:accounting.journal.delete');
+        Route::post('journals/{journal}/submit', [JournalController::class, 'submit'])->middleware('permission:accounting.journal.submit');
+        Route::post('journals/{journal}/review', [JournalController::class, 'review'])->middleware('permission:accounting.journal.review');
         Route::post('journals/{journal}/post', [JournalController::class, 'post'])->middleware('permission:accounting.journal.post');
         Route::post('journals/{journal}/post-to-ap', [JournalController::class, 'postToAp'])->middleware('permission:accounting.journal.post');
         Route::post('journals/{journal}/post-to-ar', [JournalController::class, 'postToAr'])->middleware('permission:accounting.journal.post');
@@ -294,8 +296,6 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('purchase-requests/{purchaseRequest}/cba', [AdvancedProcurementController::class, 'createCbaFromPurchaseRequest'])->middleware('permission:procurement.cba.create');
         Route::put('cba/{cba}/panelists', [AdvancedProcurementController::class, 'updatePanelistAssignments'])->middleware('permission:procurement.cba.create');
         Route::put('cba/{cba}/panelist-scores', [AdvancedProcurementController::class, 'savePanelistScores']);
-        Route::post('cba/{cba}/submit', [AdvancedProcurementController::class, 'submitCba'])->middleware('permission:procurement.cba.create');
-        Route::post('cba/{cba}/approve', [AdvancedProcurementController::class, 'approveCba']);
         Route::post('cba/{cba}/purchase-orders', [AdvancedProcurementController::class, 'createPoFromCba'])->middleware('permission:procurement.po.create');
         Route::post('rfqs/{rfq}/purchase-orders', [AdvancedProcurementController::class, 'createPoFromRfq'])->middleware('permission:procurement.po.create');
         Route::get('scns', [SupplierContractNotificationController::class, 'index'])->middleware('permission:procurement.pr.view');
@@ -334,12 +334,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('ap/invoices', [AccountsPayableController::class, 'createInvoice'])->middleware('permission:ap.post');
         Route::post('ap/invoices/import', [AccountsPayableController::class, 'importInvoices'])->middleware('permission:ap.post');
         Route::put('ap/invoices/{supplierInvoice}', [AccountsPayableController::class, 'updateInvoice'])->middleware('permission:ap.post');
-        Route::post('ap/invoices/{supplierInvoice}/submit', [AccountsPayableController::class, 'submitInvoice'])->middleware('permission:ap.post');
-        // Workflow-assigned approvers may approve/reject their active AP stage
-        // even when their role does not carry the broad ap.post permission.
-        // Controller enforces ap.post when no active AP approval stage applies.
-        Route::post('ap/invoices/{supplierInvoice}/reject', [AccountsPayableController::class, 'rejectInvoice']);
-        Route::post('ap/invoices/{supplierInvoice}/post', [AccountsPayableController::class, 'postInvoice']);
+        Route::post('ap/invoices/{supplierInvoice}/post', [AccountsPayableController::class, 'postInvoice'])->middleware('permission:ap.post');
         Route::post('ap/invoices/{supplierInvoice}/payments', [AccountsPayableController::class, 'payInvoice'])->middleware('permission:ap.pay');
         Route::get('ar/customers', [AccountsReceivableController::class, 'customers'])->middleware('permission:ar.view');
         Route::post('ar/customers', [AccountsReceivableController::class, 'storeCustomer'])->middleware('permission:ar.create');

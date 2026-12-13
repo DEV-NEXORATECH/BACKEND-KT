@@ -43,7 +43,7 @@ class UserSecurityController extends Controller
             ...$data,
             'password' => Hash::make($plainPassword),
             'is_active' => true,
-            'must_change_password' => true,
+            'must_change_password' => false,
         ]);
         return response()->json([
             'success' => true,
@@ -182,7 +182,7 @@ class UserSecurityController extends Controller
     public function resetPassword(Request $request, User $user): JsonResponse
     {
         $data = $request->validate(['password' => ['required', 'string', 'min:8', 'confirmed']]);
-        $user->forceFill(['password' => Hash::make($data['password']), 'must_change_password' => true])->save();
+        $user->forceFill(['password' => Hash::make($data['password']), 'must_change_password' => false])->save();
         $user->tokens()->delete();
         $this->audit($request, 'ADMIN_RESET_PASSWORD', $user, ['all_sessions_revoked' => true]);
         return response()->json(['success' => true, 'message' => 'Password direset dan seluruh sesi pengguna dicabut.']);
@@ -192,7 +192,7 @@ class UserSecurityController extends Controller
     {
         abort_unless($request->user()->hasPermission('user.manage'), 403);
         $password = 'Kt!'.Str::password(11, true, true, true, false);
-        $user->forceFill(['password' => Hash::make($password), 'must_change_password' => true])->save();
+        $user->forceFill(['password' => Hash::make($password), 'must_change_password' => false])->save();
         $user->tokens()->delete();
         $this->audit($request, 'ADMIN_GENERATE_PASSWORD', $user, ['all_sessions_revoked' => true]);
         return response()->json(['success' => true, 'message' => 'Password baru berhasil dibuat. Sampaikan password ini kepada pengguna secara aman.', 'password' => $password]);

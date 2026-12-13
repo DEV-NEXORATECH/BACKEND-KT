@@ -189,14 +189,16 @@ class JournalController extends Controller
 
         $journal = DB::transaction(function () use ($payload) {
             $lines = $payload['lines'];
+            $relationMode = $payload['relation_mode'];
             unset($payload['lines']);
+            unset($payload['relation_mode']);
 
             $journal = Journal::withoutGlobalScope('fiscal_year_context')->create([
                 ...$payload,
-                'journal_number' => $payload['journal_number'] ?? $this->nextJournalNumber(),
-                'status' => 'posted',
-                'posted_by' => request()->user()->id,
-                'posted_at' => now(),
+                'journal_number' => $payload['journal_number'] ?? $this->nextJournalNumber($relationMode === 'non_relation' ? 'JNR' : 'JRL', $payload['fiscal_year_id'] ?? null),
+                'status' => 'draft',
+                'posted_by' => null,
+                'posted_at' => null,
             ]);
 
             $this->syncLines($journal, $lines);
@@ -207,7 +209,7 @@ class JournalController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Journal berhasil dibuat dan langsung diposting.',
+            'message' => 'Journal berhasil dibuat sebagai draft.',
             'data' => $this->formatJournal($journal),
         ], Response::HTTP_CREATED);
     }
@@ -251,7 +253,6 @@ class JournalController extends Controller
         foreach ($rows as $rowNumber => $row) {
             if (! array_filter($row, fn ($v) => trim((string) $v) !== '')) continue;
             $number = trim((string) ($value($row, $index, ['journal_number', 'journal_no', 'number']) ?: ''));
-            if ($number === '') $number = 'IMPORT-'.now()->format('YmdHis').'-'.($rowNumber + 2);
             $journalDate = $value($row, $index, ['journal_date', 'date']) ?: now()->toDateString();
             $fiscalYearId = self::nullableInteger($value($row, $index, ['fiscal_year_id']));
             $fiscalYearId ??= DB::table('fiscal_years')
@@ -306,6 +307,10 @@ class JournalController extends Controller
             if (! $rowRelationNo && $grantId) {
                 $rowRelationNo = DB::table('grant_agreements')->where('id', $grantId)->value('relation_no') ?: null;
             }
+            if ($number === '') {
+                $prefix = ($rowRelationNo || $projectId || $grantId || $budgetLineId) ? 'JRL' : 'JNR';
+                $number = $this->nextJournalNumber($prefix, $fiscalYearId);
+            }
 
             $groupKey = json_encode([$number, $fiscalYearId ?: 'unknown']);
             $grouped[$groupKey]['journal_number'] = $number;
@@ -356,13 +361,14 @@ class JournalController extends Controller
                     ? $this->validateDraftImportPayload($payload)
                     : $this->validatePayload($payload);
                 $this->guardOpenPeriod($validated['journal_date']);
-                DB::transaction(function () use ($validated, &$created) {
-                    $lines = $validated['lines']; unset($validated['lines']);
+                DB::transaction(function () use ($validated, $isDraftImport, &$created) {
+                    $lines = $validated['lines'];
+                    unset($validated['lines'], $validated['relation_mode']);
                     $journal = Journal::create([
                         ...$validated,
-                        'status' => 'posted',
-                        'posted_by' => request()->user()->id,
-                        'posted_at' => now(),
+                        'status' => $isDraftImport ? 'draft' : 'posted',
+                        'posted_by' => $isDraftImport ? null : request()->user()->id,
+                        'posted_at' => $isDraftImport ? null : now(),
                     ]);
                     $this->syncLines($journal, $lines); $created++;
                 });
@@ -566,6 +572,7 @@ class JournalController extends Controller
                 $journal->forceFill(['status' => 'draft'])->save();
             }
             $lines = $payload['lines'];
+            unset($payload['relation_mode']);
             unset($payload['lines']);
 
             $journal->update($payload);
@@ -819,6 +826,7 @@ class JournalController extends Controller
             'journal_date' => ['required', 'date'],
             'fiscal_year_id' => ['nullable', 'integer', 'exists:fiscal_years,id'],
             'journal_type' => ['nullable', 'string'],
+            'relation_mode' => ['nullable', 'in:relation,non_relation'],
             'reference' => ['nullable', 'string', 'max:100'],
             'source_type' => ['nullable', 'string', 'max:80'],
             'source_id' => ['nullable', 'integer'],
@@ -895,6 +903,23 @@ class JournalController extends Controller
             $totalDebit += $debit;
             $totalCredit += $credit;
         }
+
+        $hasRelationDimensions = collect($payload['lines'])->contains(function (array $line): bool {
+            return ! empty($line['relation_no'])
+                || ! empty($line['grant_agreement_id'])
+                || ! empty($line['donor_id'])
+                || ! empty($line['program_id'])
+                || ! empty($line['project_id'])
+                || ! empty($line['budget_line_id']);
+        });
+        $relationMode = $payload['relation_mode'] ?? ($hasRelationDimensions ? 'relation' : 'non_relation');
+        if ($relationMode === 'non_relation' && $hasRelationDimensions) {
+            throw ValidationException::withMessages(['relation_mode' => 'Jurnal Non-Relasi tidak boleh memiliki Project, Budget Code, Donor, Program, Grant, atau Nomor Relasi.']);
+        }
+        if ($relationMode === 'relation' && ! $hasRelationDimensions) {
+            throw ValidationException::withMessages(['relation_mode' => 'Jurnal Relasi harus memiliki minimal satu dimensi Project, Budget Code, Donor, Program, Grant, atau Nomor Relasi.']);
+        }
+        $payload['relation_mode'] = $relationMode;
 
         if (round($totalDebit, 2) !== round($totalCredit, 2)) {
             throw ValidationException::withMessages([
@@ -987,14 +1012,37 @@ class JournalController extends Controller
         app(AccountingPeriodService::class)->ensureOpen($date, 'journal_date');
     }
 
-    private function nextJournalNumber(string $prefix = 'JV'): string
+    private function nextJournalNumber(string $prefix = 'JV', ?int $fiscalYearId = null): string
     {
-        return $prefix.'-'.now()->format('YmdHis').'-'.str_pad((string) random_int(1, 999), 3, '0', STR_PAD_LEFT);
+        $year = $fiscalYearId
+            ? (int) DB::table('fiscal_years')->where('id', $fiscalYearId)->value('year')
+            : (int) now()->year;
+        $year = $year ?: (int) now()->year;
+        $base = $prefix.'-'.$year.'-';
+        $query = Journal::withoutGlobalScope('fiscal_year_context')->withTrashed()
+            ->where('journal_number', 'like', $base.'%')
+            ->when($fiscalYearId !== null, fn ($q) => $q->where('fiscal_year_id', $fiscalYearId))
+            ->when($fiscalYearId === null, fn ($q) => $q->whereNull('fiscal_year_id'));
+        $lastNumber = $query->orderByDesc('id')->value('journal_number');
+        $sequence = $lastNumber && preg_match('/-(\d{6})$/', (string) $lastNumber, $matches)
+            ? (int) $matches[1]
+            : 0;
+
+        do {
+            $sequence++;
+            $number = $base.str_pad((string) $sequence, 6, '0', STR_PAD_LEFT);
+        } while (Journal::withoutGlobalScope('fiscal_year_context')->withTrashed()->where('journal_number', $number)->exists());
+
+        return $number;
     }
 
     private function formatJournal(Journal $journal): array
     {
         $journal->loadMissing($this->with);
+        $hasRelationDimensions = $journal->lines->contains(fn ($line) => $line->relation_no || $line->grant_agreement_id || $line->donor_id || $line->program_id || $line->project_id || $line->budget_line_id);
+        $relationMode = str_starts_with((string) $journal->journal_number, 'JNR-')
+            ? 'non_relation'
+            : ($hasRelationDimensions ? 'relation' : 'non_relation');
 
         return [
             'id' => $journal->id,
@@ -1006,6 +1054,7 @@ class JournalController extends Controller
                 'start_date' => $journal->fiscalYear->start_date?->toDateString(), 'end_date' => $journal->fiscalYear->end_date?->toDateString(),
             ] : null,
             'journal_type' => $journal->journal_type,
+            'relation_mode' => $relationMode,
             'source_type' => $journal->source_type,
             'reference' => $journal->reference,
             'description' => $journal->description,

@@ -7,9 +7,7 @@ use App\Http\Controllers\Api\Asset\FixedAssetController;
 use App\Http\Controllers\Api\Budget\BudgetReallocationController;
 use App\Http\Controllers\Api\Master\AccountingPeriodController;
 use App\Http\Controllers\Api\Expense\ExpenseRequestController;
-use App\Http\Controllers\Api\Finance\AccountsPayableController;
 use App\Http\Controllers\Api\Finance\AccountsReceivableController;
-use App\Http\Controllers\Api\Procurement\AdvancedProcurementController;
 use App\Http\Controllers\Api\Procurement\ProcurementFulfillmentController;
 use App\Http\Controllers\Api\Procurement\PurchaseRequestController;
 use App\Http\Controllers\Api\Procurement\SupplierContractNotificationController;
@@ -50,6 +48,7 @@ class ApprovalCenterController extends Controller
             'contract' => Contract::class,
             'cba' => ComparativeBidAnalysis::class,
             'scn' => SupplierContractNotification::class,
+            'consultant_deliverable' => SupplierContractNotification::class,
             'journal' => Journal::class,
             'ap' => SupplierInvoice::class,
             'ar' => CustomerInvoice::class,
@@ -116,7 +115,7 @@ class ApprovalCenterController extends Controller
         $types = [
             'expense' => ExpenseRequest::class, 'pr' => PurchaseRequest::class,
             'procurement' => PurchaseRequest::class, 'po' => PurchaseOrder::class, 'contract' => Contract::class,
-            'cba' => ComparativeBidAnalysis::class, 'scn' => SupplierContractNotification::class,
+            'cba' => ComparativeBidAnalysis::class, 'scn' => SupplierContractNotification::class, 'consultant_deliverable' => SupplierContractNotification::class,
             'journal' => Journal::class, 'ap' => SupplierInvoice::class,
             'ar' => CustomerInvoice::class, 'timesheet' => TimesheetEntry::class,
             'asset' => FixedAsset::class, 'asset_disposal' => FixedAsset::class,
@@ -159,6 +158,7 @@ class ApprovalCenterController extends Controller
             'po' => 'po',
             'cba' => 'cba',
             'scn' => 'scn',
+            'consultant_deliverable' => 'consultant_deliverable',
             'waiver' => 'waiver',
             'journal' => 'journal',
             'ap' => 'ap',
@@ -179,6 +179,7 @@ class ApprovalCenterController extends Controller
             'po' => PurchaseOrder::class,
             'cba' => ComparativeBidAnalysis::class,
             'scn' => SupplierContractNotification::class,
+            'consultant_deliverable' => SupplierContractNotification::class,
             'waiver' => ProcurementWaiver::class,
             'journal' => Journal::class,
             'ap' => SupplierInvoice::class,
@@ -199,6 +200,7 @@ class ApprovalCenterController extends Controller
             'po' => ['procurement.po.approve'],
             'cba' => ['procurement.cba.approve'],
             'scn' => ['procurement.pr.approve'],
+            'consultant_deliverable' => ['procurement.pr.approve'],
             'waiver' => ['procurement.pr.approve'],
             'journal' => ['accounting.journal.review', 'accounting.journal.post'],
             'ap' => ['ap.post', 'ap.pay'],
@@ -362,19 +364,24 @@ class ApprovalCenterController extends Controller
         }
 
         // 5. Supplier Contract Notification (SCN)
-        if (! $moduleFilter || $moduleFilter === 'scn') {
-            if ($canQueryModule('scn')) {
+        if (! $moduleFilter || in_array($moduleFilter, ['scn', 'consultant_deliverable'], true)) {
+            $scnModule = $moduleFilter ?: 'scn';
+            if ($canQueryModule($scnModule)) {
                 $scns = SupplierContractNotification::with(['vendor', 'purchaseOrder.lines', 'contract'])
+                    ->when($moduleFilter === 'scn', fn ($query) => $query->where('is_consultant_deliverable', false))
+                    ->when($moduleFilter === 'consultant_deliverable', fn ($query) => $query->where('is_consultant_deliverable', true))
                     ->whereIn('status', ['draft', 'submitted'])
                     ->latest('id')
                     ->get()
                     ->map(fn (SupplierContractNotification $scn) => [
                         'id' => $scn->id,
-                        'module' => 'scn',
-                        'module_label' => 'Supplier Contract Notification',
+                        'module' => $scn->is_consultant_deliverable ? 'consultant_deliverable' : 'scn',
+                        'module_label' => $scn->is_consultant_deliverable ? 'Consultant Deliverables Form' : 'Supplier Contract Notification',
                         'reference_number' => $scn->scn_number,
                         'request_date' => $scn->notification_date?->toDateString() ?? $scn->created_at?->toDateString(),
-                        'title_summary' => 'Pemberitahuan Kontrak Vendor: '.($scn->vendor?->name ?? '-'),
+                        'title_summary' => $scn->is_consultant_deliverable
+                            ? 'Deliverable Konsultan: '.($scn->subject ?: '-')
+                            : 'Pemberitahuan Kontrak Vendor: '.($scn->vendor?->name ?? '-'),
                         'amount' => (float) ($scn->purchaseOrder?->total_amount ?? $scn->contract?->total_value ?? 0),
                         'currency' => 'IDR',
                         'requester_name' => 'Procurement Specialist',
@@ -677,7 +684,8 @@ class ApprovalCenterController extends Controller
         // approver assigned to its current pending level. Legacy documents
         // without a workflow remain visible only when the user carries the
         // module permission so historical processes are not hidden or leaked.
-        $sortedItems = $items->filter(function (array $item) use ($moduleMap, $typeMap, $activeRuns, $allowedRuns, $isSuperAdmin, $hasModulePermission) {
+        $sortedItems = $items->reject(fn (array $item) => in_array($item['module'] ?? '', ['cba', 'ap'], true))
+            ->filter(function (array $item) use ($moduleMap, $typeMap, $activeRuns, $allowedRuns, $isSuperAdmin, $hasModulePermission) {
             if (! isset($moduleMap[$item['module']])) return true;
             if ($isSuperAdmin) return true;
             $type = $item['entity_type'] ?? $typeMap[$item['module']];
@@ -736,7 +744,7 @@ class ApprovalCenterController extends Controller
         $user = $request->user();
         $roleSlug = strtolower((string) ($user->role?->slug ?? ''));
         $isSuperAdmin = in_array($roleSlug, ['super-admin', 'super_admin', 'superadmin'], true) || (bool) ($user->is_super_admin ?? false);
-        $query = ApprovalWorkflowRun::query()->with('actions.approvalMatrix.role')->latest('id');
+        $query = ApprovalWorkflowRun::query()->with('actions.approvalMatrix.role')->whereNotIn('module', ['cba', 'ap'])->latest('id');
         if (! $isSuperAdmin) $query->where('submitted_by', $user->id);
         $workflow = app(\App\Services\Approval\ApprovalWorkflowService::class);
         $data = $query->get()->map(function (ApprovalWorkflowRun $run) use ($workflow, $user, $isSuperAdmin) {
@@ -766,7 +774,7 @@ class ApprovalCenterController extends Controller
             'action' => ['required', 'string', 'in:approve,reject'],
             'notes' => ['nullable', 'string', 'max:500'],
             'items' => ['required', 'array', 'min:1'],
-            'items.*.module' => ['required', 'string', 'in:expense,pr,po,cba,scn,waiver,journal,ap,ar,timesheet,asset,asset_disposal,tax_transaction,bank_reconciliation,settlement,period_closing,budget_reallocation,payment'],
+            'items.*.module' => ['required', 'string', 'in:expense,pr,po,scn,consultant_deliverable,waiver,journal,ar,timesheet,asset,asset_disposal,tax_transaction,bank_reconciliation,settlement,period_closing,budget_reallocation,payment'],
             'items.*.id' => ['required', 'integer'],
         ]);
 
@@ -799,12 +807,10 @@ class ApprovalCenterController extends Controller
         $expenseController = app(ExpenseRequestController::class);
         $prController = app(PurchaseRequestController::class);
         $fulfillmentController = app(ProcurementFulfillmentController::class);
-        $advProcurementController = app(AdvancedProcurementController::class);
         $scnController = app(SupplierContractNotificationController::class);
         $journalController = app(JournalController::class);
         $timesheetController = app(TimesheetEntryController::class);
         $assetController = app(FixedAssetController::class);
-        $apController = app(AccountsPayableController::class);
         $arController = app(AccountsReceivableController::class);
         $budgetReallocationController = app(BudgetReallocationController::class);
         $periodController = app(AccountingPeriodController::class);
@@ -852,17 +858,8 @@ class ApprovalCenterController extends Controller
                         }
                         break;
 
-                    case 'cba':
-                        $cba = ComparativeBidAnalysis::find($id);
-                        if ($cba) {
-                            if ($action === 'approve') {
-                                $advProcurementController->approveCba($request, $cba, app(\App\Services\Approval\ApprovalWorkflowService::class));
-                            }
-                            $processedCount++;
-                        }
-                        break;
-
                     case 'scn':
+                    case 'consultant_deliverable':
                         $scn = SupplierContractNotification::find($id);
                         if ($scn) {
                             if ($action === 'approve') {
@@ -895,19 +892,6 @@ class ApprovalCenterController extends Controller
                                 $journalController->post($request, $journal, app(\App\Services\Approval\ApprovalWorkflowService::class));
                             } else {
                                 $journalController->reject($request, $journal, app(\App\Services\Approval\ApprovalWorkflowService::class));
-                            }
-                            $processedCount++;
-                        }
-                        break;
-
-                    case 'ap':
-                        $invoice = SupplierInvoice::find($id);
-                        if ($invoice) {
-                            if ($action === 'approve') {
-                                $apController->postInvoice($request, $invoice, app(\App\Services\Approval\ApprovalWorkflowService::class));
-                            } else {
-                                $request->merge(['notes' => $validated['notes'] ?? 'Ditolak melalui Approval Center']);
-                                $apController->rejectInvoice($request, $invoice, app(\App\Services\Approval\ApprovalWorkflowService::class));
                             }
                             $processedCount++;
                         }
@@ -1059,6 +1043,7 @@ class ApprovalCenterController extends Controller
             'po' => PurchaseOrder::class,
             'cba' => ComparativeBidAnalysis::class,
             'scn' => SupplierContractNotification::class,
+            'consultant_deliverable' => SupplierContractNotification::class,
             'waiver' => ProcurementWaiver::class,
             'journal' => Journal::class,
             'ap' => SupplierInvoice::class,
@@ -1088,6 +1073,7 @@ class ApprovalCenterController extends Controller
             'po' => 'procurement.po.approve',
             'cba' => 'procurement.cba.approve',
             'scn' => 'procurement.pr.approve',
+            'consultant_deliverable' => 'procurement.pr.approve',
             'journal' => 'accounting.journal.post',
             'ap' => 'ap.post',
             'ar' => 'ar.post',

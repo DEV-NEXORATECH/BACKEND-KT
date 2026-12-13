@@ -362,11 +362,34 @@ class ProcurementThresholdPolicyTest extends TestCase
         }
         $this->assertCount(4, $quoteIds);
 
-        // Issue as CONTRACT (not PO) with winning quote #0 (Rp 18.500.000)
-        $contractRes = $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/purchase-orders", [
-            'issue_type' => 'contract',
+        // Tier 3 now requires CBA before issuing the contract.
+        $cbaId = $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/cba", [
+            'analysis_date' => '2026-06-12',
+            'prepared_by' => 'Procurement Officer',
+            'panelist_1_name' => $ctx['approver']->name,
+            'panelist_1_position' => 'Panelist',
+        ])->assertCreated()->json('data.id');
+
+        $scores = [];
+        foreach ($quoteIds as $quoteId) {
+            $scores[(string) $quoteId] = ['technical_score' => 90, 'financial_score' => 90];
+        }
+        $this->putJson("/api/v1/procurement/cba/{$cbaId}/panelist-scores", [
+            'panelist_number' => 1,
+            'scores' => $scores,
+        ])->assertOk();
+
+        $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/cba", [
+            'analysis_date' => '2026-06-12',
             'selected_quotation_id' => $quoteIds[0],
-            'justification_of_decision' => 'Lowest responsive technical and financial proposal.',
+            'selection_reason' => 'Lowest responsive technical and financial proposal.',
+            'prepared_by' => 'Procurement Officer',
+            'panelist_1_name' => $ctx['approver']->name,
+            'panelist_1_position' => 'Panelist',
+        ])->assertCreated();
+
+        $contractRes = $this->postJson("/api/v1/procurement/cba/{$cbaId}/purchase-orders", [
+            'issue_type' => 'contract',
             'po_date' => '2026-06-12',
             'contract_title' => 'Field Mapping Services Contract',
             'payment_method' => 'ebt',
@@ -426,10 +449,12 @@ class ProcurementThresholdPolicyTest extends TestCase
         $this->assertSame(2, $service->resolve(2000001)['tier']);
         $this->assertSame(1, $service->resolve(10000000)['max_quotes']);
         $this->assertSame(['ebt'], $service->resolve(10000000)['allowed_payment_methods']);
+        $this->assertTrue($service->resolve(10000001)['requires_cba']);
+        $this->assertSame(3, $service->resolve(10000001)['min_quotes']);
 
         $this->assertSame(3, $service->resolve(50000000)['tier']);
         $this->assertNull($service->resolve(50000000)['max_quotes']);
-        $this->assertFalse($service->resolve(50000000)['requires_cba']);
+        $this->assertTrue($service->resolve(50000000)['requires_cba']);
 
         $this->assertSame(4, $service->resolve(50000001)['tier']);
         $this->assertTrue($service->resolve(50000001)['requires_cba']);

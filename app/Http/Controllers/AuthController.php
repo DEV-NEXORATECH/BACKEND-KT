@@ -48,7 +48,7 @@ class AuthController extends Controller
             'message' => 'Login berhasil.',
             'token' => $token,
             'token_type' => 'Bearer',
-            'must_change_password' => (bool) $user->must_change_password,
+            'must_change_password' => false,
             ...$rbacPayload->build($user),
         ]);
     }

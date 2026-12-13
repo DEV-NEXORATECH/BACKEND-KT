@@ -11,7 +11,6 @@ use App\Models\Procurement\Rfq;
 use App\Models\Procurement\VendorQuotation;
 use App\Services\Procurement\ProcurementPolicyService;
 use App\Services\Rbac\DataScopeService;
-use App\Services\Approval\ApprovalWorkflowService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Database\Eloquent\Builder;
@@ -43,12 +42,7 @@ class AdvancedProcurementController extends Controller
     {
         $user = $request->user();
         $hasViewPermission = $user->hasPermission('procurement.cba.view');
-        $assignedCbaIds = $hasViewPermission
-            ? []
-            : array_values(array_unique(array_merge(
-                app(ApprovalWorkflowService::class)->assignedApprovableIdsFor($user, 'cba', ComparativeBidAnalysis::class),
-                $this->panelistCbaIdsFor($user),
-            )));
+        $assignedCbaIds = $hasViewPermission ? [] : $this->panelistCbaIdsFor($user);
 
         if (! $hasViewPermission && $assignedCbaIds === []) {
             return response()->json([
@@ -296,7 +290,7 @@ class AdvancedProcurementController extends Controller
         return response()->json(['success' => true, 'message' => 'RFQ berhasil dibatalkan.', 'data' => $this->formatRfq($rfq->fresh(['purchaseRequest:id,pr_number,status', 'vendors:id,code,name', 'quotations.vendor:id,code,name', 'cba.selectedVendor:id,code,name']))]);
     }
 
-    public function createCba(Rfq $rfq, Request $request, ApprovalWorkflowService $workflow): JsonResponse
+    public function createCba(Rfq $rfq, Request $request): JsonResponse
     {
         if ($rfq->status === 'cancelled') {
             throw ValidationException::withMessages(['status' => 'CBA tidak dapat dibuat dari RFQ yang sudah dibatalkan.']);
@@ -383,7 +377,7 @@ class AdvancedProcurementController extends Controller
             $quotation = VendorQuotation::where('rfq_id', $rfq->id)->findOrFail($data['selected_quotation_id']);
         }
 
-        $cba = DB::transaction(function () use ($rfq, $quotation, $data) {
+        $cba = DB::transaction(function () use ($rfq, $quotation, $data, $request) {
             if ($quotation) {
                 VendorQuotation::where('rfq_id', $rfq->id)->update(['status' => 'evaluated']);
                 $quotation->update(['status' => 'selected']);
@@ -415,22 +409,12 @@ class AdvancedProcurementController extends Controller
                     'panelist_5_name' => $data['panelist_5_name'] ?? null,
                     'panelist_5_position' => $data['panelist_5_position'] ?? null,
                     'bid_comparison' => $data['bid_comparison'] ?? null,
-                    'status' => 'draft',
+                    'status' => $quotation ? 'approved' : 'draft',
+                    'approved_by' => $quotation ? $request->user()->id : null,
+                    'approved_at' => $quotation ? now() : null,
                 ],
             )->load(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation']);
         });
-
-        // Generating the scored CBA is also the submission point for its
-        // approval workflow. A panelist assignment-only save must not start
-        // approval before a winning quotation has been generated.
-        if ($quotation && $cba->status === 'draft') {
-            $workflow->start(
-                'cba',
-                $cba,
-                (float) ($cba->selectedQuotation?->total_amount ?? 0),
-                $request->user()->id,
-            );
-        }
 
         return response()->json(['success' => true, 'message' => 'CBA berhasil dibuat.', 'data' => $this->formatCba($cba)], Response::HTTP_CREATED);
     }
@@ -593,58 +577,10 @@ class AdvancedProcurementController extends Controller
         return response()->json(['success' => true, 'message' => 'CBA berhasil dibuat setelah proses RFQ dan quotation selesai.', 'data' => $this->formatCba($cba->load('purchaseRequest'))], Response::HTTP_CREATED);
     }
 
-    public function submitCba(Request $request, ComparativeBidAnalysis $cba, ApprovalWorkflowService $workflow): JsonResponse
-    {
-        if ($cba->status !== 'draft') throw ValidationException::withMessages(['status' => 'Hanya CBA draft yang dapat diajukan approval.']);
-        $run = $workflow->start('cba', $cba, (float) ($cba->selectedQuotation?->total_amount ?? 0), $cba->created_by ?: $request->user()->id);
-        return response()->json(['success' => true, 'workflow_managed' => (bool) $run, 'message' => $run ? 'CBA diajukan ke Approval Matrix.' : 'Tidak ada Approval Matrix CBA aktif; CBA siap diapprove.', 'data' => $this->formatCba($cba->fresh(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation']))]);
-    }
-
-    public function approveCba(Request $request, ComparativeBidAnalysis $cba, ApprovalWorkflowService $workflow): JsonResponse
-    {
-        if ($cba->status !== 'draft') {
-            throw ValidationException::withMessages(['status' => 'Hanya CBA draft yang dapat diapprove.']);
-        }
-        $cba->loadMissing(['rfq.purchaseRequest', 'rfq.quotations', 'purchaseRequest.lines']);
-        $purchaseRequest = $cba->rfq?->purchaseRequest ?? $cba->purchaseRequest;
-        $policy = $this->procurementThreshold((float) ($purchaseRequest?->total_amount ?? 0));
-        $quotationIds = $cba->rfq?->quotations?->pluck('id')->all() ?? [];
-        if (! $cba->selected_quotation_id || ! $cba->selected_vendor_id) {
-            throw ValidationException::withMessages(['status' => 'CBA belum memiliki quotation pemenang. Lengkapi nilai panelis dan Generate CBA terlebih dahulu.']);
-        }
-        $assignedPanelists = count(array_filter(array_map(fn ($index) => $cba->{"panelist_{$index}_name"}, range(1, 5))));
-        $requiredPanelistCount = max(1, (int) ($policy['tender_committee_size'] ?? 0), $assignedPanelists);
-        $this->validatePanelistEvaluations(
-            is_array($cba->bid_comparison) ? $cba->bid_comparison : [],
-            $quotationIds,
-            $requiredPanelistCount,
-        );
-        $amount = (float) ($cba->selectedQuotation?->total_amount ?? 0);
-        $approvalProgress = $workflow->progressFor('cba', $cba, $request->user());
-        if (($approvalProgress['requires_approval'] ?? false)
-            && ($approvalProgress['status'] ?? null) === 'not_started') {
-            $workflow->start('cba', $cba, $amount, $cba->created_by ?: $request->user()->id);
-        }
-        $approval = $workflow->approve('cba', $cba, $request->user(), $request->input('notes'));
-        if (! $approval['managed'] && ! $request->user()->hasPermission('procurement.cba.approve')) {
-            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk menyetujui CBA ini.');
-        }
-        if (! $approval['managed'] && $workflow->requiresApproval('cba', $cba, $amount)) throw ValidationException::withMessages(['approval' => 'CBA harus disubmit ke Approval Matrix sebelum approval.']);
-        if ($approval['managed'] && ! $approval['completed']) return response()->json(['success' => true, 'message' => "Approval CBA tahap selesai. Menunggu approver level {$approval['next_level']}.", 'data' => $this->formatCba($cba->fresh(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation']))]);
-        $cba->update(['status' => 'approved', 'approved_by' => $request->user()->id, 'approved_at' => now()]);
-
-        return response()->json(['success' => true, 'message' => 'CBA berhasil diapprove.', 'data' => $this->formatCba($cba->fresh(['rfq.purchaseRequest:id,pr_number', 'selectedVendor:id,code,name', 'selectedQuotation']))]);
-    }
-
-    public function createPoFromCba(ComparativeBidAnalysis $cba, Request $request, ApprovalWorkflowService $workflow): JsonResponse
+    public function createPoFromCba(ComparativeBidAnalysis $cba, Request $request): JsonResponse
     {
         if ($cba->status !== 'approved') {
             throw ValidationException::withMessages(['status' => 'PO hanya dapat dibuat dari CBA approved.']);
-        }
-        $approvalProgress = $workflow->progressFor('cba', $cba, $request->user());
-        if (($approvalProgress['requires_approval'] ?? false)
-            && ! in_array($approvalProgress['status'] ?? null, ['approved', 'completed'], true)) {
-            throw ValidationException::withMessages(['approval' => 'PO belum dapat dibuat sebelum seluruh approval CBA selesai.']);
         }
         $data = $request->validate([
             'issue_type' => ['nullable', 'in:po,contract'],
@@ -1102,7 +1038,7 @@ class AdvancedProcurementController extends Controller
             'panelist_5_position' => $cba->panelist_5_position,
             'bid_comparison' => $cba->bid_comparison,
             'status' => $cba->status,
-            'approval_progress' => app(\App\Services\Approval\ApprovalWorkflowService::class)->progressFor('cba', $cba, request()->user()),
+            'approval_progress' => null,
         ];
     }
 

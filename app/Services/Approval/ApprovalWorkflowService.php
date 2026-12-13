@@ -447,7 +447,7 @@ class ApprovalWorkflowService
         return [
             'expense' => 'Expense Request', 'payment' => 'Payment', 'settlement' => 'Settlement',
             'pr' => 'Purchase Request', 'po' => 'Purchase Order', 'cba' => 'Competitive Bid Analysis',
-            'scn' => 'Services Completion Note', 'journal' => 'Journal', 'ap' => 'Accounts Payable',
+            'scn' => 'Services Completion Note', 'consultant_deliverable' => 'Consultant Deliverables Form', 'journal' => 'Journal', 'ap' => 'Accounts Payable',
             'ar' => 'Accounts Receivable', 'timesheet' => 'Timesheet', 'asset' => 'Fixed Asset',
             'asset_disposal' => 'Asset Disposal', 'tax_transaction' => 'Tax Transaction',
             'bank_reconciliation' => 'Bank Reconciliation', 'period_closing' => 'Period Closing',

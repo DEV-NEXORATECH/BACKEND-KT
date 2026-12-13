@@ -86,15 +86,15 @@ class ProcurementPolicyService
             ],
             $amount <= self::TIER_3_MAX => [
                 'tier' => 3,
-                'code' => 'limited_tender_three_quotations',
-                'route' => 'limited_tender_three_quotations',
+                'code' => 'rfq_three_quotations_cba',
+                'route' => 'rfq_three_quotations_cba',
                 'process' => 'limited_tender',
                 'process_label' => 'Limited Tender',
                 'requires_pr' => true,
                 'requires_rfq' => true,
                 'min_quotes' => 3,
                 'max_quotes' => null,
-                'requires_cba' => false,
+                'requires_cba' => true,
                 'requires_justification' => true,
                 'tender_committee_size' => 0,
                 'time_process_label' => '2 Weeks',
@@ -105,6 +105,7 @@ class ProcurementPolicyService
                 'documents' => [
                     'Purchase Request',
                     'Minimum 3 Vendor Quotations',
+                    'Competitive Bid Analysis (CBA)',
                     'Justification of decision',
                     'PO / Contract',
                     'Receipt/Invoice',
@@ -201,6 +202,10 @@ class ProcurementPolicyService
                 'requirement' => 'Open Tender · 5 Tender Committee · Minimum 5 Vendor Quotations · CBA · Justification of decision · PO/Contract · Receipt/Invoice · GRN/SCN',
             ],
         };
+
+        if ($tierSpec['tier'] === 3) {
+            $tierSpec['requirement'] = 'Purchase Request / Minimum 3 Vendor Quotations / CBA / Justification of decision / PO/Contract / Receipt/Invoice / GRN/SCN';
+        }
 
         $sla = $this->computeSla(
             $referenceDate,

@@ -852,6 +852,9 @@ class PurchaseRequestController extends Controller
         if ($checklist['route'] === 'direct_single_quote') {
             return 'Direct · Single Quote · PO/Contract · EBT';
         }
+        if ($checklist['route'] === 'rfq_three_quotations_cba') {
+            return 'Limited Tender / Min. 3 Quotations / CBA / EBT';
+        }
         if ($checklist['route'] === 'limited_tender_three_quotations') {
             return 'Limited Tender · Min. 3 Quotations · PO/Contract · EBT';
         }

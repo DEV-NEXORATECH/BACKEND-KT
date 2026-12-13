@@ -213,10 +213,11 @@ class RoleSeeder extends Seeder
                 ['title' => 'Dashboard', 'slug' => 'procurement-dashboard', 'path' => '/procurement/dashboard', 'sort_order' => 490],
                 ['title' => 'Purchase Request', 'slug' => 'procurement-purchase-request', 'path' => '/procurement/purchase-requests', 'sort_order' => 491],
                 ['title' => 'Waiver & Justification', 'slug' => 'procurement-waivers', 'path' => '/procurement/waivers', 'sort_order' => 492],
-                ['title' => 'Request for Quotation', 'slug' => 'procurement-rfq', 'path' => '/procurement/rfq', 'sort_order' => 493],
-                ['title' => 'Competitive Bid Analysis', 'slug' => 'procurement-cba', 'path' => '/procurement/cba', 'sort_order' => 494],
+                ['title' => 'Competitive Bid Analysis', 'slug' => 'procurement-cba', 'path' => '/procurement/cba', 'sort_order' => 493],
+                ['title' => 'Request for Quotation', 'slug' => 'procurement-rfq', 'path' => '/procurement/rfq', 'sort_order' => 494],
                 ['title' => 'Procurement Contracts', 'slug' => 'procurement-contracts', 'path' => '/procurement/contracts', 'sort_order' => 495],
                 ['title' => 'Services Completion Note', 'slug' => 'procurement-scn', 'path' => '/procurement/scn', 'sort_order' => 498],
+                ['title' => 'CONSULTANT DELIVERABLES FORM', 'slug' => 'procurement-consultant-deliverables', 'path' => '/procurement/consultant-deliverables', 'sort_order' => 500],
                 ['title' => 'Purchase Orders', 'slug' => 'procurement-purchase-orders', 'path' => '/procurement/purchase-orders', 'sort_order' => 496],
                 ['title' => 'Goods Receipts', 'slug' => 'procurement-goods-receipts', 'path' => '/procurement/goods-receipts', 'sort_order' => 497],
                 ['title' => 'Supplier Invoices', 'slug' => 'procurement-supplier-invoices', 'path' => '/procurement/supplier-invoices', 'sort_order' => 499],
@@ -315,7 +316,7 @@ class RoleSeeder extends Seeder
                 'timesheet', 'timesheet-dashboard', 'timesheet-internal', 'timesheet-external', 'timesheet-my', 'timesheet-team', 'timesheet-approval', 'timesheet-external-register', 'timesheet-external-verification', 'timesheet-external-reports', 'timesheet-project', 'timesheet-reports',
             ],
             'Procurement' => [
-                'procurement', 'procurement-dashboard', 'procurement-purchase-request', 'procurement-rfq', 'procurement-cba', 'procurement-vendors', 'procurement-purchase-orders', 'procurement-contracts', 'procurement-scn', 'procurement-goods-receipts', 'procurement-supplier-invoices', 'procurement-waivers',
+                'procurement', 'procurement-dashboard', 'procurement-purchase-request', 'procurement-rfq', 'procurement-cba', 'procurement-vendors', 'procurement-purchase-orders', 'procurement-contracts', 'procurement-scn', 'procurement-consultant-deliverables', 'procurement-goods-receipts', 'procurement-supplier-invoices', 'procurement-waivers',
             ],
             'Procurement Panelist' => [
                 'procurement-cba',

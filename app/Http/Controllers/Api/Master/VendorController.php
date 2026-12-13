@@ -64,7 +64,7 @@ class VendorController extends BaseMasterController
         $this->resolveTypedCategory($validated);
 
         // Vendor code is always generated server-side; client cannot specify it
-        $validated['code'] = app(VendorCodeGeneratorService::class)->generate();
+        $validated['code'] = app(VendorCodeGeneratorService::class)->generate($validated['name']);
 
         if (empty($validated['type'])) {
             $validated['type'] = 'company';
@@ -103,11 +103,11 @@ class VendorController extends BaseMasterController
         );
     }
 
-    public function nextCode(VendorCodeGeneratorService $codeGenerator): JsonResponse
+    public function nextCode(Request $request, VendorCodeGeneratorService $codeGenerator): JsonResponse
     {
         return response()->json([
             'success' => true,
-            'code' => $codeGenerator->previewNext(),
+            'code' => $codeGenerator->previewNext($request->query('name')),
         ]);
     }
 }

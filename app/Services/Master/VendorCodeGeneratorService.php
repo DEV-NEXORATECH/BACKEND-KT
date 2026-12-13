@@ -10,28 +10,30 @@ use Illuminate\Support\Facades\Schema;
 class VendorCodeGeneratorService
 {
     public const PREFIX = 'VND';
-    public const PAD_LENGTH = 6;
+    public const NON_PT_PREFIX = 'EXCOL';
 
     /**
      * Generate the next unique, monotonic vendor code in a concurrency-safe manner.
      * Uses row-level database locking (lockForUpdate) inside a transaction.
-     * Format: VND-000001, VND-000002, ...
+     * PT vendors use VND-000001; other vendors use EXCOL-001.
      */
-    public function generate(): string
+    public function generate(?string $vendorName = null): string
     {
         $this->ensureSequenceTableExists();
+        $prefix = $this->prefixForName($vendorName);
+        $padLength = $prefix === self::NON_PT_PREFIX ? 3 : 6;
 
-        return DB::transaction(function () {
+        return DB::transaction(function () use ($prefix, $padLength) {
             // Lock the sequence row to serialize concurrent allocations
             $seq = DB::table('vendor_code_sequences')
-                ->where('prefix', self::PREFIX)
+                ->where('prefix', $prefix)
                 ->lockForUpdate()
                 ->first();
 
             if (! $seq) {
-                $maxExisting = $this->getCurrentMaxNumber();
+                $maxExisting = $this->getCurrentMaxNumber($prefix);
                 DB::table('vendor_code_sequences')->updateOrInsert(
-                    ['prefix' => self::PREFIX],
+                    ['prefix' => $prefix],
                     [
                         'last_number' => $maxExisting,
                         'created_at' => now(),
@@ -40,24 +42,24 @@ class VendorCodeGeneratorService
                 );
 
                 $seq = DB::table('vendor_code_sequences')
-                    ->where('prefix', self::PREFIX)
+                    ->where('prefix', $prefix)
                     ->lockForUpdate()
                     ->first();
             }
 
-            $currentNumber = $seq ? (int) $seq->last_number : $this->getCurrentMaxNumber();
+            $currentNumber = $seq ? (int) $seq->last_number : $this->getCurrentMaxNumber($prefix);
 
             // Find the next available number that doesn't collide with existing vendors
             do {
                 $currentNumber++;
-                $candidateCode = sprintf('%s-%0' . self::PAD_LENGTH . 'd', self::PREFIX, $currentNumber);
+                $candidateCode = sprintf('%s-%0' . $padLength . 'd', $prefix, $currentNumber);
                 $exists = Vendor::withoutGlobalScopes()
                     ->where('code', $candidateCode)
                     ->exists();
             } while ($exists);
 
             DB::table('vendor_code_sequences')
-                ->where('prefix', self::PREFIX)
+                ->where('prefix', $prefix)
                 ->update([
                     'last_number' => $currentNumber,
                     'updated_at' => now(),
@@ -70,20 +72,22 @@ class VendorCodeGeneratorService
     /**
      * Preview the next vendor code without incrementing the sequence counter.
      */
-    public function previewNext(): string
+    public function previewNext(?string $vendorName = null): string
     {
         $this->ensureSequenceTableExists();
+        $prefix = $this->prefixForName($vendorName);
+        $padLength = $prefix === self::NON_PT_PREFIX ? 3 : 6;
 
         $seq = DB::table('vendor_code_sequences')
-            ->where('prefix', self::PREFIX)
+            ->where('prefix', $prefix)
             ->first();
 
-        $lastNumber = $seq ? (int) $seq->last_number : $this->getCurrentMaxNumber();
+        $lastNumber = $seq ? (int) $seq->last_number : $this->getCurrentMaxNumber($prefix);
         $nextNumber = $lastNumber;
 
         do {
             $nextNumber++;
-            $candidateCode = sprintf('%s-%0' . self::PAD_LENGTH . 'd', self::PREFIX, $nextNumber);
+            $candidateCode = sprintf('%s-%0' . $padLength . 'd', $prefix, $nextNumber);
             $exists = Vendor::withoutGlobalScopes()
                 ->where('code', $candidateCode)
                 ->exists();
@@ -93,9 +97,9 @@ class VendorCodeGeneratorService
     }
 
     /**
-     * Scan existing vendors globally (without global scopes) for the maximum VND integer suffix.
+     * Scan existing vendors globally (without global scopes) for the maximum suffix for a prefix.
      */
-    public function getCurrentMaxNumber(): int
+    public function getCurrentMaxNumber(string $prefix = self::PREFIX): int
     {
         if (! Schema::hasTable('vendors')) {
             return 0;
@@ -103,12 +107,12 @@ class VendorCodeGeneratorService
 
         $codes = Vendor::withoutGlobalScopes()
             ->whereNotNull('code')
-            ->where('code', 'LIKE', self::PREFIX . '-%')
+            ->where('code', 'LIKE', $prefix . '-%')
             ->pluck('code');
 
         $max = 0;
         foreach ($codes as $code) {
-            if (preg_match('/^' . preg_quote(self::PREFIX, '/') . '-(\d+)$/', $code, $matches)) {
+            if (preg_match('/^' . preg_quote($prefix, '/') . '-(\d+)$/', $code, $matches)) {
                 $num = (int) $matches[1];
                 if ($num > $max) {
                     $max = $num;
@@ -117,6 +121,17 @@ class VendorCodeGeneratorService
         }
 
         return $max;
+    }
+
+    private function prefixForName(?string $vendorName): string
+    {
+        if ($vendorName === null || trim($vendorName) === '') {
+            return self::PREFIX;
+        }
+
+        return preg_match('/^PT(?:\.|\s|$)/i', trim((string) $vendorName))
+            ? self::PREFIX
+            : self::NON_PT_PREFIX;
     }
 
     /**

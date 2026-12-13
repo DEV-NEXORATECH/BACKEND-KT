@@ -24,7 +24,9 @@ class RbacPayloadBuilder
                 'email' => $user->email,
                 'employee_id' => $user->employee_id ?: $user->employee?->id,
                 'worker_type' => $user->worker_type ?: 'internal',
-                'must_change_password' => (bool) $user->must_change_password,
+                // Temporary credentials are informational only. Password changes
+                // remain available from the account menu, but must not block login.
+                'must_change_password' => false,
             ],
             'role' => $this->formatRole($user),
             'roles' => $user->role ? [$this->formatRole($user)] : [],

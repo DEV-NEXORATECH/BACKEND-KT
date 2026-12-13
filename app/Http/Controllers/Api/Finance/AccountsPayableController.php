@@ -96,11 +96,56 @@ class AccountsPayableController extends Controller
     {
         $request->validate(['file' => ['required', 'file', 'mimes:xlsx,xls,csv,txt', 'max:10240']]);
         $sheet = IOFactory::load($request->file('file')->getRealPath())->getActiveSheet();
-        $rows = $sheet->toArray(null, true, true, true); $headers = array_map(fn ($v) => strtolower(trim((string) $v)), array_shift($rows) ?: []); $map = [];
-        foreach ($headers as $col => $header) $map[preg_replace('/[^a-z0-9]+/', '_', $header)] = $col;
-        $get = fn ($row, $keys) => collect($keys)->first(fn ($key) => isset($map[$key])) !== null ? ($row[$map[collect($keys)->first(fn ($key) => isset($map[$key]))]] ?? null) : null;
+        $rows = $sheet->toArray(null, true, true, true);
+        $headers = array_map(fn ($value) => strtolower(trim((string) $value)), array_shift($rows) ?: []);
+        $map = [];
+        foreach ($headers as $column => $header) {
+            $map[preg_replace('/[^a-z0-9]+/', '_', $header)] = $column;
+        }
+        $get = function (array $row, array $keys) use ($map) {
+            foreach ($keys as $key) {
+                if (isset($map[$key])) {
+                    return $row[$map[$key]] ?? null;
+                }
+            }
+            return null;
+        };
+        $nullableInt = static fn ($value) => $value === null || trim((string) $value) === '' ? null : (int) $value;
+        $dateValue = static function ($value) {
+            if ($value === null || trim((string) $value) === '') {
+                return null;
+            }
+
+            try {
+                return \Illuminate\Support\Carbon::parse($value)->toDateString();
+            } catch (\Throwable) {
+                return $value;
+            }
+        };
         $created = 0; $errors = [];
-        foreach ($rows as $number => $row) { if (! array_filter($row, fn ($v) => trim((string) $v) !== '')) continue; try { $this->createInvoice(Request::create('/', 'POST', ['invoice_number' => $get($row, ['invoice_number']), 'reference_number' => $get($row, ['reference_number']), 'vendor_id' => (int) $get($row, ['vendor_id']), 'coa_id' => (int) $get($row, ['coa_id']), 'invoice_date' => $get($row, ['invoice_date']), 'due_date' => $get($row, ['due_date']) ?: null, 'total_amount' => (float) $get($row, ['total_amount']), 'notes' => $get($row, ['notes'])])); $created++; } catch (\Throwable $e) { $errors[] = 'Baris '.($number + 2).': '.$e->getMessage(); } }
+        foreach ($rows as $number => $row) {
+            if (! array_filter($row, fn ($value) => trim((string) $value) !== '')) {
+                continue;
+            }
+
+            try {
+                $internalRequest = Request::create('/', 'POST', [
+                    'invoice_number' => $get($row, ['invoice_number']),
+                    'reference_number' => $get($row, ['reference_number']),
+                    'vendor_id' => $nullableInt($get($row, ['vendor_id'])),
+                    'coa_id' => (int) $get($row, ['coa_id']),
+                    'invoice_date' => $dateValue($get($row, ['invoice_date'])),
+                    'due_date' => $dateValue($get($row, ['due_date'])),
+                    'total_amount' => (float) $get($row, ['total_amount']),
+                    'notes' => $get($row, ['notes']),
+                ]);
+                $internalRequest->setUserResolver(fn () => $request->user());
+                $this->createInvoice($internalRequest);
+                $created++;
+            } catch (\Throwable $e) {
+                $errors[] = 'Baris '.($number + 2).': '.$e->getMessage();
+            }
+        }
         return response()->json(['success' => $created > 0, 'message' => "{$created} AP invoice berhasil diimport, ".count($errors).' gagal.', 'created' => $created, 'errors' => $errors]);
     }
 
@@ -123,37 +168,7 @@ class AccountsPayableController extends Controller
         return response()->json(['success' => true, 'message' => 'AP invoice berhasil diperbarui.', 'data' => $this->formatInvoice($supplierInvoice->fresh(['vendor:id,code,name']))]);
     }
 
-    public function submitInvoice(Request $request, SupplierInvoice $supplierInvoice, ApprovalWorkflowService $workflow): JsonResponse
-    {
-        if (! in_array($supplierInvoice->match_status, ['matched', 'partial_match'], true)) {
-            throw ValidationException::withMessages(['match_status' => 'The invoice must be matched or partially matched before AP approval.']);
-        }
-        if (in_array($supplierInvoice->status, ['posted', 'paid', 'cancelled'], true)) {
-            throw ValidationException::withMessages(['status' => 'Invoice tidak dapat diajukan pada status saat ini.']);
-        }
-
-        $run = $workflow->start('ap', $supplierInvoice, (float) $supplierInvoice->total_amount, $request->user()->id);
-        return response()->json(['success' => true, 'message' => $run ? 'Invoice submitted to the AP Approval Matrix.' : 'No active AP Approval Matrix; the invoice is ready to post.', 'workflow_managed' => (bool) $run, 'data' => $this->formatInvoice($supplierInvoice->fresh(['vendor:id,code,name', 'purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'lines']))]);
-    }
-
-    public function rejectInvoice(Request $request, SupplierInvoice $supplierInvoice, ApprovalWorkflowService $workflow): JsonResponse
-    {
-        $canApprove = (bool) ($workflow->progressFor('ap', $supplierInvoice, $request->user())['can_approve'] ?? false);
-        if (! $canApprove && ! $request->user()->hasPermission('ap.post')) {
-            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk menolak invoice AP ini.');
-        }
-        $data = $request->validate(['notes' => ['required', 'string', 'max:1000']]);
-        if (in_array($supplierInvoice->status, ['posted', 'paid', 'cancelled'], true)) {
-            throw ValidationException::withMessages(['status' => 'Invoice tidak dapat direject dari status saat ini.']);
-        }
-
-        $workflow->reject('ap', $supplierInvoice, $request->user(), $data['notes']);
-        // Return to its matched state so the preparer can correct and resubmit.
-        $supplierInvoice->update(['status' => 'matched', 'updated_by' => $request->user()->id]);
-        return response()->json(['success' => true, 'message' => 'Invoice AP direject dan dapat diajukan ulang.', 'data' => $this->formatInvoice($supplierInvoice->fresh(['vendor:id,code,name', 'purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'lines']))]);
-    }
-
-    public function postInvoice(Request $request, SupplierInvoice $supplierInvoice, ApprovalWorkflowService $workflow): JsonResponse
+    public function postInvoice(Request $request, SupplierInvoice $supplierInvoice): JsonResponse
     {
         app(AccountingPeriodService::class)->ensureOpen($supplierInvoice->invoice_date->toDateString(), 'invoice_date');
         if (! in_array($supplierInvoice->match_status, ['matched', 'partial_match'], true)) {
@@ -163,15 +178,8 @@ class AccountsPayableController extends Controller
             throw ValidationException::withMessages(['status' => 'Invoice sudah diposting.']);
         }
 
-        $approval = $workflow->approve('ap', $supplierInvoice, $request->user(), $request->input('notes'));
-        if (! $approval['managed'] && ! $request->user()->hasPermission('ap.post')) {
+        if (! $request->user()->hasPermission('ap.post')) {
             abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki permission ap.post untuk memposting invoice ini.');
-        }
-        if (! $approval['managed'] && $workflow->requiresApproval('ap', $supplierInvoice, (float) $supplierInvoice->total_amount)) {
-            throw ValidationException::withMessages(['approval' => 'The invoice must be submitted to the AP Approval Matrix before posting.']);
-        }
-        if ($approval['managed'] && ! $approval['completed']) {
-            return response()->json(['success' => true, 'message' => "Approval AP tahap selesai. Menunggu approver level {$approval['next_level']}.", 'data' => $this->formatInvoice($supplierInvoice->fresh(['vendor:id,code,name', 'purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'lines']))]);
         }
 
         $apAccount = ChartOfAccount::query()->where('account_type', 'liability')->where('is_header', false)->first()
@@ -1228,13 +1236,6 @@ class AccountsPayableController extends Controller
 
     private function formatInvoice(SupplierInvoice $invoice): array
     {
-        $approval = \App\Models\ApprovalWorkflowRun::query()
-            ->where('module', 'ap')
-            ->where('approvable_type', SupplierInvoice::class)
-            ->where('approvable_id', $invoice->id)
-            ->latest('id')
-            ->first();
-
         return [
             'id' => $invoice->id,
             'source_type' => $invoice->source_type ?: 'procurement',
@@ -1243,6 +1244,7 @@ class AccountsPayableController extends Controller
             'coa_id' => $invoice->coa_id,
             'coa_code' => $invoice->coa?->code,
             'coa_name' => $invoice->coa?->name,
+            'vendor_id' => $invoice->vendor_id,
             'vendor_name' => $invoice->vendor?->name,
             'tax' => $invoice->tax ? ['id' => $invoice->tax->id, 'code' => $invoice->tax->code, 'name' => $invoice->tax->name, 'tax_type' => $invoice->tax->tax_type, 'rate_percent' => $invoice->tax->rate_percent] : null,
             'po_number' => $invoice->purchaseOrder?->po_number,
@@ -1251,11 +1253,12 @@ class AccountsPayableController extends Controller
             'due_date' => $invoice->due_date?->toDateString(),
             'status' => $invoice->status,
             'match_status' => $invoice->match_status,
-            'approval_status' => $approval?->status,
-            'approval_progress' => app(\App\Services\Approval\ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
+            'approval_status' => null,
+            'approval_progress' => null,
             'total_amount' => $invoice->total_amount,
             'paid_amount' => $invoice->paid_amount,
             'outstanding_amount' => round((float) $invoice->total_amount - (float) $invoice->paid_amount, 2),
+            'notes' => $invoice->notes,
             'payment_history' => $invoice->relationLoaded('payments') ? $invoice->payments->map(fn ($payment) => ['id' => $payment->id, 'payment_number' => $payment->payment_number, 'payment_date' => $payment->payment_date?->toDateString(), 'amount' => $payment->amount, 'reference' => $payment->reference])->values()->all() : [],
         ];
     }

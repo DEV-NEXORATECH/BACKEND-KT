@@ -309,7 +309,7 @@ class ProcurementFulfillmentController extends Controller
                 'status' => $invoice->status,
                 'total_amount' => $invoice->total_amount,
                 'lines' => $invoice->lines,
-                'approval_progress' => $isDirectReceipt ? null : app(ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
+                'approval_progress' => null,
             ];
         }), 'meta' => $rows instanceof \Illuminate\Pagination\LengthAwarePaginator ? ['current_page' => $rows->currentPage(), 'last_page' => $rows->lastPage(), 'per_page' => $rows->perPage(), 'total' => $rows->total()] : null]);
     }
@@ -1960,7 +1960,7 @@ class ProcurementFulfillmentController extends Controller
             'invoice_date' => $invoice->invoice_date?->toDateString(),
             'due_date' => $invoice->due_date?->toDateString(),
             'status' => $invoice->status,
-            'approval_progress' => $isDirectReceipt ? null : app(ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
+            'approval_progress' => null,
             'match_status' => $invoice->match_status,
             'total_amount' => $invoice->total_amount,
             'lines' => $invoice->lines,
