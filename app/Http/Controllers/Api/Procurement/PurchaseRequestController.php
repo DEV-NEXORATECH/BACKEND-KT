@@ -554,6 +554,13 @@ class PurchaseRequestController extends Controller
                     ->where('status', '!=', 'rejected')
                     ->update(['status' => 'rejected']);
             }
+            $cbaIds = $cbas->pluck('id')->filter()->values();
+            if ($cbaIds->isNotEmpty()) {
+                VendorQuotation::query()
+                    ->whereIn('cba_id', $cbaIds)
+                    ->where('status', '!=', 'rejected')
+                    ->update(['status' => 'rejected']);
+            }
             $cbas->each(function (ComparativeBidAnalysis $cba) {
                 $remarks = trim((string) $cba->remarks);
                 if (! str_contains($remarks, 'PR dibatalkan')) {
@@ -946,6 +953,7 @@ class PurchaseRequestController extends Controller
                 'status' => $cba->status,
                 'selected_vendor_id' => $cba->selected_vendor_id,
                 'selected_quotation_id' => $cba->selected_quotation_id,
+                'is_complete' => (bool) ($cba->selected_quotation_id && $cba->quotations->count() >= (int) ($checklist['min_quotes'] ?? 0)),
                 'quotation_count' => $cba->quotations->count(),
                 'document_count' => $cba->quotations->whereNotNull('attachment_path')->count(),
             ])->values(),

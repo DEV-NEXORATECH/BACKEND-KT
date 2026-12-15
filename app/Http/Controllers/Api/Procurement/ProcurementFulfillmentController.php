@@ -162,9 +162,7 @@ class ProcurementFulfillmentController extends Controller
 
     public function showGoodsReceipt(Request $request, GoodsReceipt $goodsReceipt): JsonResponse
     {
-        if ($goodsReceipt->purchase_order_id) {
-            $this->ensureRelatedScope($request, GoodsReceipt::class, $goodsReceipt->id, 'created_by', 'purchaseOrder.purchaseRequest');
-        }
+        $this->ensureGrnScope($request, $goodsReceipt);
         return response()->json(['success' => true, 'data' => $this->formatGrn($goodsReceipt->load($this->grnRelations()))]);
     }
 
@@ -1330,22 +1328,35 @@ class ProcurementFulfillmentController extends Controller
             $purchaseRequest->update(['procurement_route' => 'direct_receipt']);
             $totalAmount = round((float) $purchaseRequest->total_amount, 2);
             $invoice = SupplierInvoice::create([
+                'fiscal_year_id' => $purchaseRequest->fiscal_year_id,
                 'purchase_request_id' => $purchaseRequest->id,
                 'vendor_id' => $purchaseRequest->vendor_id,
                 'invoice_number' => $data['invoice_number'] ?: ('DIR-'.$purchaseRequest->pr_number.'-'.now()->format('YmdHis').'-'.random_int(100, 999)),
                 'invoice_date' => $data['invoice_date'],
                 'due_date' => $data['due_date'] ?? null,
+                'currency_code' => $purchaseRequest->lines->first()?->currency ?: 'IDR',
                 'payment_method' => $data['payment_method'],
                 'notes' => trim(($data['notes'] ?? '')."\nPayment method: ".strtoupper($data['payment_method'])),
                 'status' => 'paid',
                 'source_type' => 'direct_receipt_invoice',
-                // Direct Receipt/Invoice does not use 3-way matching, but the
-                // column only accepts the standard match enum values.
                 'match_status' => 'unchecked',
                 'total_amount' => $totalAmount,
+                'original_amount' => $totalAmount,
+                'converted_amount' => $totalAmount,
                 'paid_amount' => $totalAmount,
                 'created_by' => $request->user()->id,
             ]);
+
+            foreach ($purchaseRequest->lines as $prLine) {
+                $lineAmount = round((float) ($prLine->total_amount ?: ((float) $prLine->quantity * (float) $prLine->unit_price)), 2);
+                if ($lineAmount <= 0) continue;
+                $invoice->lines()->create([
+                    'item_description' => $prLine->item_description ?: 'Direct Receipt Item',
+                    'quantity' => (float) ($prLine->quantity ?: 1),
+                    'unit_price' => (float) ($prLine->unit_price ?: $lineAmount),
+                    'total_amount' => $lineAmount,
+                ]);
+            }
 
             $journal = Journal::create([
                 'fiscal_year_id' => $purchaseRequest->fiscal_year_id,
@@ -1615,7 +1626,7 @@ class ProcurementFulfillmentController extends Controller
             'price_variance' => $po->getAttribute('price_variance'),
             'approved_by_name' => $approvedBy?->name,
             'approved_at' => $po->getAttribute('approved_at')?->toISOString(),
-            'quotations' => ($rfq?->quotations ?? collect())->map(function ($quotation) use ($po) {
+            'quotations' => ($po->cba?->quotations ?? collect())->concat($rfq?->quotations ?? collect())->unique('id')->map(function ($quotation) use ($po) {
                 $attachmentUrl = filled($quotation->attachment_path)
                     ? url(Storage::disk('public')->url($quotation->attachment_path))
                     : null;

@@ -56,11 +56,13 @@ class ProcurementWaiverController extends Controller
 
         $waivers = $query->paginate($perPage);
 
-        $items = collect($waivers->items())->map(function (ProcurementWaiver $w) {
+        $workflow = app(ApprovalWorkflowService::class);
+        $items = collect($waivers->items())->map(function (ProcurementWaiver $w) use ($workflow, $request) {
             $arr = $w->toArray();
             $arr['amount'] = (float) $w->total_amount;
             $arr['pr_id'] = $w->purchase_request_id;
             $arr['pr_number'] = $w->purchaseRequest?->pr_number;
+            $arr['approval_progress'] = $workflow->progressFor('waiver', $w, $request->user());
             return $arr;
         });
 
@@ -83,6 +85,7 @@ class ProcurementWaiverController extends Controller
         $data['amount'] = (float) $waiver->total_amount;
         $data['pr_id'] = $waiver->purchase_request_id;
         $data['pr_number'] = $waiver->purchaseRequest?->pr_number;
+        $data['approval_progress'] = app(ApprovalWorkflowService::class)->progressFor('waiver', $waiver, request()->user());
 
         return response()->json([
             'success' => true,

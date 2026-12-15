@@ -480,7 +480,7 @@ class ApprovalWorkflowService
     {
         $run = $this->runFor($module, $entity);
         if (! $run && $module !== 'journal') {
-            $amount = (float) ($entity->getAttribute('total_amount') ?? $entity->getAttribute('amount') ?? $entity->getAttribute('tax_amount') ?? $entity->getAttribute('acquisition_cost') ?? 0);
+            $amount = $this->resolveEntityAmount($module, $entity);
             // Super Admin may bypass approval when acting, but the configured
             // approval chain must still be visible to users as a preview.
             $submittedBy = $entity->getAttribute('submitted_by') ?: $entity->getAttribute('created_by');
@@ -540,7 +540,7 @@ class ApprovalWorkflowService
             }
         }
         $canApprove = $ready && $viewer && $active->contains(fn ($a) => $this->matchesApprover($a, $viewer, $entity));
-        $amount = $module === 'journal' ? (float)$entity->lines()->sum('debit') : (float)($entity->total_amount ?? $entity->amount ?? 0);
+        $amount = $this->resolveEntityAmount($module, $entity);
         $canPost = $module === 'journal' && $ready && $viewer && ($run?->status === 'approved' || (!$run && !$this->requiresApproval($module, $entity, $amount, $viewer)));
         if (!$canApprove && !$canPost && !$reason && !$isPostedJournal) {
             $reason = $run?->status === 'in_progress' ? 'not_current_approver' : ($run ? 'workflow_not_active' : 'approval_not_started');
@@ -622,6 +622,48 @@ class ApprovalWorkflowService
             'configured_steps' => $configuredSteps,
             'steps' => $steps,
         ];
+    }
+
+    /**
+     * Resolve the monetary amount for any approvable entity (handles CBA, Contract, SCN, Journal, etc.).
+     */
+    private function resolveEntityAmount(string $module, Model $entity): float
+    {
+        if ($module === 'journal') {
+            return (float) $entity->lines()->sum('debit');
+        }
+
+        if ($entity instanceof \App\Models\Procurement\ComparativeBidAnalysis) {
+            return (float) (
+                $entity->selectedQuotation?->total_amount
+                ?? $entity->purchaseRequest?->total_amount
+                ?? $entity->rfq?->purchaseRequest?->total_amount
+                ?? 0
+            );
+        }
+
+        if ($entity instanceof \App\Models\Procurement\Contract) {
+            return (float) ($entity->total_value ?? 0);
+        }
+
+        if ($entity instanceof \App\Models\Procurement\SupplierContractNotification) {
+            return (float) (
+                $entity->getAttribute('total_amount')
+                ?? $entity->contract?->total_value
+                ?? $entity->purchaseOrder?->total_amount
+                ?? $entity->purchaseRequest?->total_amount
+                ?? 0
+            );
+        }
+
+        return (float) (
+            $entity->getAttribute('total_amount')
+            ?? $entity->getAttribute('amount')
+            ?? $entity->getAttribute('total_value')
+            ?? $entity->getAttribute('tax_amount')
+            ?? $entity->getAttribute('acquisition_cost')
+            ?? 0
+        );
     }
 
     /** Include every assigned person in the approval chain preview, including queued levels. */

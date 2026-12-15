@@ -754,7 +754,7 @@ class ApprovalCenterController extends Controller
                 'id' => $entity->getKey(),
                 'module' => $run->module,
                 'entity_type' => $run->approvable_type,
-                'reference_number' => $entity->request_number ?? $entity->pr_number ?? $entity->po_number ?? $entity->invoice_number ?? $entity->journal_number ?? $entity->asset_code ?? $entity->reference ?? ('#'.$entity->getKey()),
+                'reference_number' => $entity->request_number ?? $entity->pr_number ?? $entity->cba_number ?? $entity->po_number ?? $entity->contract_number ?? $entity->scn_number ?? $entity->waiver_number ?? $entity->invoice_number ?? $entity->journal_number ?? $entity->asset_code ?? $entity->reference ?? ('#'.$entity->getKey()),
                 'requester_name' => method_exists($entity, 'requester') ? $entity->requester?->name : null,
                 'status' => $run->status,
                 'approval_progress' => $workflow->progressFor($run->module, $entity, $user),
@@ -861,8 +861,11 @@ class ApprovalCenterController extends Controller
                     case 'cba':
                         $cba = ComparativeBidAnalysis::find($id);
                         if ($cba) {
+                            $request->merge(['notes' => $validated['notes'] ?? null]);
                             if ($action === 'approve') {
                                 $advProcurementController->approveCba($request, $cba, app(\App\Services\Approval\ApprovalWorkflowService::class));
+                            } else {
+                                $advProcurementController->rejectCba($request, $cba, app(\App\Services\Approval\ApprovalWorkflowService::class));
                             }
                             $processedCount++;
                         }

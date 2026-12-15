@@ -170,6 +170,9 @@ class AccountsPayableController extends Controller
 
     public function submitInvoice(Request $request, SupplierInvoice $supplierInvoice, ApprovalWorkflowService $workflow): JsonResponse
     {
+        if (! $request->user()->hasAnyPermission(['ap.post', 'procurement.invoice.create'])) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk mengajukan invoice ke Approval Matrix AP.');
+        }
         if (in_array($supplierInvoice->status, ['posted', 'paid', 'cancelled'], true)) {
             throw ValidationException::withMessages(['status' => 'Invoice ini tidak dapat diajukan ke Approval Matrix dari status saat ini.']);
         }
@@ -262,6 +265,8 @@ class AccountsPayableController extends Controller
             $fallbackExpense = ($supplierInvoice->coa_id ? ChartOfAccount::where('is_header', false)->find($supplierInvoice->coa_id) : null)
                 ?? ChartOfAccount::query()->where('account_type', 'expense')->where('is_header', false)->first();
 
+            $contractFallbackBudgetLineId = $supplierInvoice->contract?->purchaseRequest?->lines?->first()?->budget_line_id
+                ?? $supplierInvoice->purchaseRequest?->lines?->first()?->budget_line_id;
             if ($supplierInvoice->lines->isNotEmpty()) {
                 foreach ($supplierInvoice->lines as $line) {
                     $expenseAccount = ($supplierInvoice->coa_id ? ChartOfAccount::where('is_header', false)->find($supplierInvoice->coa_id) : null)
@@ -277,7 +282,7 @@ class AccountsPayableController extends Controller
                         'project_id' => $projectId,
                         'donor_id' => $donorId,
                         'program_id' => $programId,
-                        'budget_line_id' => $line->purchaseOrderLine?->budget_line_id,
+                        'budget_line_id' => $line->purchaseOrderLine?->budget_line_id ?? $contractFallbackBudgetLineId,
                         'line_description' => $line->item_description,
                         'debit' => $lineDebit,
                         'credit' => 0,

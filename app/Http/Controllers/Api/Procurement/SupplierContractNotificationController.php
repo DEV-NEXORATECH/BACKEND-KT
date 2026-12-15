@@ -28,8 +28,8 @@ class SupplierContractNotificationController extends Controller
     private function decorateScn(SupplierContractNotification $item): SupplierContractNotification
     {
         $module = $item->is_consultant_deliverable ? 'consultant_deliverable' : 'scn';
-        $item->setAttribute('approval_progress', app(ApprovalWorkflowService::class)->progressFor($module, $item, request()->user()));
         $item->setAttribute('total_amount', $this->approvalAmount($item));
+        $item->setAttribute('approval_progress', app(ApprovalWorkflowService::class)->progressFor($module, $item, request()->user()));
         $item->setAttribute('fund_grant', $item->donor_name
             ?: $item->purchaseRequest?->donor_name
             ?: $item->purchaseOrder?->purchaseRequest?->donor_name
@@ -191,12 +191,12 @@ class SupplierContractNotificationController extends Controller
             abort(Response::HTTP_FORBIDDEN, $supplierContractNotification->is_consultant_deliverable ? 'Tidak memiliki izin untuk menyetujui consultant deliverable ini.' : 'Tidak memiliki izin untuk menerbitkan SCN ini.');
         }
         if (! $approval['managed'] && $workflow->requiresApproval($module, $supplierContractNotification, $amount)) throw ValidationException::withMessages(['approval' => $supplierContractNotification->is_consultant_deliverable ? 'Dokumen harus disubmit ke Approval Matrix Consultant Deliverables sebelum disetujui.' : 'Dokumen harus disubmit ke Approval Matrix sebelum diterbitkan.']);
-        if ($approval['managed'] && ! $approval['completed']) return response()->json(['success' => true, 'message' => "Approval tahap selesai. Menunggu approver level {$approval['next_level']}.", 'data' => $supplierContractNotification->fresh()]);
+        if ($approval['managed'] && ! $approval['completed']) return response()->json(['success' => true, 'message' => "Approval tahap selesai. Menunggu approver level {$approval['next_level']}.", 'data' => $this->decorateScn($supplierContractNotification->fresh($this->scnRelations))]);
         $supplierContractNotification->update(['status'=>'issued','issued_at'=>now()]);
         $message = $supplierContractNotification->is_consultant_deliverable
             ? 'Consultant deliverable berhasil disetujui.'
             : 'SCN berhasil diterbitkan.';
-        return response()->json(['success'=>true,'message'=>$message,'data'=>$supplierContractNotification->fresh()]);
+        return response()->json(['success'=>true,'message'=>$message,'data'=>$this->decorateScn($supplierContractNotification->fresh($this->scnRelations))]);
     }
     private function approvalAmount(SupplierContractNotification $scn): float { return (float) ($scn->purchaseOrder?->total_amount ?? $scn->contract?->total_value ?? 0); }
     public function cancel(SupplierContractNotification $supplierContractNotification): JsonResponse { if (!in_array($supplierContractNotification->status, ['draft','issued'], true)) throw ValidationException::withMessages(['status'=>'SCN tidak dapat dibatalkan dari status saat ini.']); $supplierContractNotification->update(['status'=>'cancelled']); return response()->json(['success'=>true,'message'=>'SCN berhasil dibatalkan.','data'=>$supplierContractNotification->fresh()]); }

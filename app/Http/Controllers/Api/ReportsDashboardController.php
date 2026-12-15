@@ -90,9 +90,13 @@ class ReportsDashboardController extends Controller
             : 0;
         $cbaCount = \Illuminate\Support\Facades\Schema::hasTable('comparative_bid_analyses')
             ? \Illuminate\Support\Facades\DB::table('comparative_bid_analyses as cba')
-                ->join('rfqs as cba_rfq', 'cba_rfq.id', '=', 'cba.rfq_id')
-                ->when($projectId, fn ($q) => $q->whereExists(fn ($sub) => $sub->selectRaw('1')->from('purchase_requests as cba_pr')->whereColumn('cba_pr.id', 'cba_rfq.purchase_request_id')->where('cba_pr.project_id', $projectId)))
-                ->when($fiscalYearId, fn ($q) => $q->where('cba_rfq.fiscal_year_id', $fiscalYearId))
+                ->leftJoin('rfqs as cba_rfq', 'cba_rfq.id', '=', 'cba.rfq_id')
+                ->leftJoin('purchase_requests as cba_pr', function ($join) {
+                    $join->on('cba_pr.id', '=', \Illuminate\Support\Facades\DB::raw('COALESCE(cba.purchase_request_id, cba_rfq.purchase_request_id)'));
+                })
+                ->whereNull('cba.deleted_at')
+                ->when($projectId, fn ($q) => $q->where('cba_pr.project_id', $projectId))
+                ->when($fiscalYearId, fn ($q) => $q->where('cba_pr.fiscal_year_id', $fiscalYearId))
                 ->when($startDate, fn ($q) => $q->whereDate('cba.analysis_date', '>=', $startDate))
                 ->when($endDate, fn ($q) => $q->whereDate('cba.analysis_date', '<=', $endDate))->count()
             : 0;
@@ -139,10 +143,16 @@ class ReportsDashboardController extends Controller
                 ->when($projectId, fn ($q) => $q->whereExists(fn ($sub) => $sub->selectRaw('1')->from('purchase_requests as rfq_pr')->whereColumn('rfq_pr.id', 'rfqs.purchase_request_id')->where('rfq_pr.project_id', $projectId)))
                 ->when($fiscalYearId, fn ($q) => $q->where('fiscal_year_id', $fiscalYearId))->count()
             : 0;
-        $cbaPendingCount = \Illuminate\Support\Facades\Schema::hasTable('rfqs')
-            ? \Illuminate\Support\Facades\DB::table('rfqs')->where('status', 'closed')
-                ->when($projectId, fn ($q) => $q->whereExists(fn ($sub) => $sub->selectRaw('1')->from('purchase_requests as rfq_pr')->whereColumn('rfq_pr.id', 'rfqs.purchase_request_id')->where('rfq_pr.project_id', $projectId)))
-                ->when($fiscalYearId, fn ($q) => $q->where('fiscal_year_id', $fiscalYearId))->count()
+        $cbaPendingCount = \Illuminate\Support\Facades\Schema::hasTable('comparative_bid_analyses')
+            ? \Illuminate\Support\Facades\DB::table('comparative_bid_analyses as cba')
+                ->leftJoin('rfqs as cba_rfq', 'cba_rfq.id', '=', 'cba.rfq_id')
+                ->leftJoin('purchase_requests as cba_pr', function ($join) {
+                    $join->on('cba_pr.id', '=', \Illuminate\Support\Facades\DB::raw('COALESCE(cba.purchase_request_id, cba_rfq.purchase_request_id)'));
+                })
+                ->whereNull('cba.deleted_at')
+                ->where('cba.status', 'draft')
+                ->when($projectId, fn ($q) => $q->where('cba_pr.project_id', $projectId))
+                ->when($fiscalYearId, fn ($q) => $q->where('cba_pr.fiscal_year_id', $fiscalYearId))->count()
             : 0;
 
         $grnPendingCount = PurchaseOrder::query()->where('status', 'approved')

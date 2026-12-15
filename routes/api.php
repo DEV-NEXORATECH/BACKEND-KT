@@ -285,8 +285,10 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('direct-invoices', [ProcurementFulfillmentController::class, 'createStandaloneDirectInvoice'])->middleware('permission:procurement.invoice.create');
         Route::post('purchase-requests/{purchaseRequest}/direct-invoice', [ProcurementFulfillmentController::class, 'createDirectInvoice'])->middleware('permission:procurement.invoice.create');
         Route::get('rfqs', [AdvancedProcurementController::class, 'rfqs'])->middleware('permission:procurement.rfq.view');
+        Route::get('rfqs/{rfq}', [AdvancedProcurementController::class, 'showRfq'])->middleware('permission:procurement.rfq.view');
         // Allow CBA viewers, assigned panelists, or active workflow-assigned CBA approvers; controller enforces scope.
         Route::get('cba', [AdvancedProcurementController::class, 'cbas']);
+        Route::get('cba/{cba}', [AdvancedProcurementController::class, 'showCba']);
         Route::post('purchase-requests/{purchaseRequest}/rfqs', [AdvancedProcurementController::class, 'createRfq'])->middleware('permission:procurement.rfq.create');
         Route::post('rfqs/{rfq}/quotations', [AdvancedProcurementController::class, 'submitQuotation'])->middleware('permission:procurement.rfq.create');
         Route::post('rfqs/{rfq}/close', [AdvancedProcurementController::class, 'closeRfq'])->middleware('permission:procurement.rfq.create');
@@ -299,6 +301,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('cba/{cba}/finalize', [AdvancedProcurementController::class, 'finalizeCba'])->middleware('permission:procurement.cba.create');
         Route::post('cba/{cba}/submit', [AdvancedProcurementController::class, 'submitCba'])->middleware('permission:procurement.cba.create');
         Route::post('cba/{cba}/approve', [AdvancedProcurementController::class, 'approveCba']);
+        Route::post('cba/{cba}/reject', [AdvancedProcurementController::class, 'rejectCba']);
         Route::post('cba/{cba}/rfqs', [AdvancedProcurementController::class, 'createRfqFromCba'])->middleware('permission:procurement.rfq.create');
         Route::post('cba/{cba}/purchase-orders', [AdvancedProcurementController::class, 'createPoFromCba'])->middleware('permission:procurement.po.create');
         Route::post('rfqs/{rfq}/purchase-orders', [AdvancedProcurementController::class, 'createPoFromRfq'])->middleware('permission:procurement.po.create');
@@ -338,7 +341,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('ap/invoices', [AccountsPayableController::class, 'createInvoice'])->middleware('permission:ap.post');
         Route::post('ap/invoices/import', [AccountsPayableController::class, 'importInvoices'])->middleware('permission:ap.post');
         Route::put('ap/invoices/{supplierInvoice}', [AccountsPayableController::class, 'updateInvoice'])->middleware('permission:ap.post');
-        Route::post('ap/invoices/{supplierInvoice}/submit', [AccountsPayableController::class, 'submitInvoice'])->middleware('permission:ap.post');
+        // Procurement Officers (procurement.invoice.create) and AP Officers (ap.post) may submit a supplier invoice to AP Approval Matrix; controller enforces hasAnyPermission.
+        Route::post('ap/invoices/{supplierInvoice}/submit', [AccountsPayableController::class, 'submitInvoice']);
         // Workflow-assigned approvers may approve/reject their active AP stage
         // even when their role does not carry the broad ap.post permission.
         // Controller enforces ap.post when no active AP approval stage applies.

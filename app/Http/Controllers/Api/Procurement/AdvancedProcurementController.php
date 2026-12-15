@@ -86,11 +86,34 @@ class AdvancedProcurementController extends Controller
             });
 
         $cbaQuery = $request->query('sort') === 'oldest' ? $cbaQuery->oldest('id') : $cbaQuery->latest('id');
+        if ($hasViewPermission && ! app(\App\Services\Rbac\DataScopeService::class)->canAccessAll($request->user())) {
+            $projectIds = app(\App\Services\Rbac\DataScopeService::class)->accessibleProjectIds($request->user());
+            $cbaQuery->where(function ($scope) use ($request, $projectIds, $assignedCbaIds) {
+                $scope->where('created_by', $request->user()->id);
+                if ($projectIds !== []) {
+                    $scope->orWhereHas('purchaseRequest', fn ($pr) => $pr->whereIn('project_id', $projectIds))
+                        ->orWhereHas('rfq.purchaseRequest', fn ($pr) => $pr->whereIn('project_id', $projectIds));
+                }
+                if ($assignedCbaIds !== []) {
+                    $scope->orWhereIn('id', $assignedCbaIds);
+                }
+            });
+        }
+        $cbaQuery->when($request->filled('search'), function ($q) use ($request) {
+            $term = '%'.trim((string) $request->query('search')).'%';
+            $q->where(function ($sub) use ($term) {
+                $sub->where('cba_number', 'like', $term)
+                    ->orWhereHas('purchaseRequest', fn ($pr) => $pr->where('pr_number', 'like', $term)->orWhere('justification', 'like', $term))
+                    ->orWhereHas('formalRfq', fn ($rfq) => $rfq->where('rfq_number', 'like', $term));
+            });
+        })->when($request->query('status') === 'completed', fn ($q) => $q->where('status', 'approved'))
+            ->when($request->query('status') === 'pending', fn ($q) => $q->where('status', '!=', 'approved'));
+
         $cbaRows = $cbaQuery->get()->map(fn (ComparativeBidAnalysis $cba) => $this->formatCbaRow($cba));
 
         $coveredRfqIds = $cbaRows->pluck('rfq_id')->filter()->values()->all();
         $legacyRfqs = collect();
-        if ($hasViewPermission) {
+        if ($hasViewPermission && ! $request->filled('search') && ! $request->filled('status')) {
             $legacyRfqs = $this->rfqListingQuery($request)
                 ->whereHas('quotations')
                 ->whereDoesntHave('cba')
@@ -105,17 +128,77 @@ class AdvancedProcurementController extends Controller
                 ->map(fn (Rfq $rfq) => $this->formatRfq($rfq));
         }
 
-        $items = $cbaRows->concat($legacyRfqs)->values();
+        $allItems = $cbaRows->concat($legacyRfqs)->values();
+        $total = $allItems->count();
+        if ($request->has('page') || $request->has('per_page')) {
+            $perPage = min(100, max(1, (int) $request->query('per_page', 10)));
+            $page = max(1, (int) $request->query('page', 1));
+            $items = $allItems->forPage($page, $perPage)->values();
+            $meta = [
+                'current_page' => $page,
+                'last_page' => max(1, (int) ceil($total / $perPage)),
+                'per_page' => $perPage,
+                'total' => $total,
+            ];
+        } else {
+            $items = $allItems;
+            $meta = [
+                'current_page' => 1,
+                'last_page' => 1,
+                'per_page' => max(1, $total),
+                'total' => $total,
+            ];
+        }
 
         return response()->json([
             'success' => true,
             'data' => $items,
-            'meta' => [
-                'current_page' => 1,
-                'last_page' => 1,
-                'per_page' => max(1, $items->count()),
-                'total' => $items->count(),
-            ],
+            'meta' => $meta,
+        ]);
+    }
+
+    public function showCba(Request $request, ComparativeBidAnalysis $cba): JsonResponse
+    {
+        $cba->load([
+            'purchaseRequest.lines',
+            'purchaseRequest.project:id,name',
+            'purchaseRequest.vendor:id,code,name',
+            'vendors:id,code,name,address',
+            'quotations.vendor:id,code,name,address',
+            'selectedVendor:id,code,name,address',
+            'selectedQuotation.vendor:id,code,name,address',
+            'rfq.purchaseRequest.lines',
+            'rfq.purchaseRequest.project:id,name',
+            'rfq.vendors:id,code,name,address',
+            'rfq.quotations.vendor:id,code,name,address',
+            'formalRfq.vendors:id,code,name,address',
+            'formalRfq.quotations.vendor:id,code,name,address',
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'data' => $this->formatCbaRow($cba),
+        ]);
+    }
+
+    public function showRfq(Request $request, Rfq $rfq): JsonResponse
+    {
+        $rfq->load([
+            'purchaseRequest.lines',
+            'purchaseRequest.project:id,name',
+            'purchaseRequest.vendor:id,code,name',
+            'vendors:id,code,name,address',
+            'quotations.vendor:id,code,name,address',
+            'cba.selectedVendor:id,code,name',
+            'cba.selectedQuotation.vendor:id,code,name',
+            'sourceCba.selectedVendor:id,code,name',
+            'sourceCba.selectedQuotation.vendor:id,code,name',
+            'sourceCba.quotations.vendor:id,code,name,address',
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'data' => $this->formatRfq($rfq),
         ]);
     }
 
@@ -434,12 +517,30 @@ class AdvancedProcurementController extends Controller
             'prepared_by_position' => ['nullable', 'string', 'max:120'],
             'budget_holder_name' => ['nullable', 'string', 'max:120'],
             'budget_holder_position' => ['nullable', 'string', 'max:120'],
+            'bid_comparison' => ['nullable', 'array'],
         ]);
 
         $assignedPanelists = count(array_filter(array_map(fn ($i) => $cba->{"panelist_{$i}_name"}, range(1, 5))));
         $quotation = $this->validateAndResolveWinningQuotation($cba, $pr, $policy, $data, $assignedPanelists);
 
-        DB::transaction(function () use ($cba, $quotation, $data, $request) {
+        // Merge non-score bid comparison edits (unit prices / availability) while preserving authoritative panelist_scores
+        $mergedComparison = is_array($cba->bid_comparison) ? $cba->bid_comparison : [];
+        if (isset($data['bid_comparison']) && is_array($data['bid_comparison'])) {
+            foreach ($data['bid_comparison'] as $qKey => $entry) {
+                if (! is_array($entry)) {
+                    continue;
+                }
+                $existingEntry = is_array($mergedComparison[$qKey] ?? null) ? $mergedComparison[$qKey] : [];
+                $preservedScores = $existingEntry['panelist_scores'] ?? [];
+                $mergedComparison[$qKey] = [
+                    ...$existingEntry,
+                    ...$entry,
+                    'panelist_scores' => $preservedScores,
+                ];
+            }
+        }
+
+        DB::transaction(function () use ($cba, $quotation, $data, $request, $mergedComparison) {
             $this->markWinningQuotation($cba, $quotation);
             $cba->update([
                 'analysis_date' => $data['analysis_date'] ?? $cba->analysis_date ?? now()->toDateString(),
@@ -452,6 +553,7 @@ class AdvancedProcurementController extends Controller
                 'prepared_by_position' => array_key_exists('prepared_by_position', $data) ? $data['prepared_by_position'] : $cba->prepared_by_position,
                 'budget_holder_name' => array_key_exists('budget_holder_name', $data) ? $data['budget_holder_name'] : $cba->budget_holder_name,
                 'budget_holder_position' => array_key_exists('budget_holder_position', $data) ? $data['budget_holder_position'] : $cba->budget_holder_position,
+                'bid_comparison' => $mergedComparison,
                 'updated_by' => $request->user()->id,
             ]);
         });
@@ -537,6 +639,10 @@ class AdvancedProcurementController extends Controller
             $approvedCba = $request->filled('cba_id')
                 ? ComparativeBidAnalysis::where('id', (int) $request->input('cba_id'))->first()
                 : $this->findActiveCbaForPr($purchaseRequest);
+
+            if ($approvedCba && (int) ($this->resolveCbaPurchaseRequest($approvedCba)?->id ?? 0) !== (int) $purchaseRequest->id) {
+                throw ValidationException::withMessages(['cba_id' => 'CBA yang dipilih tidak terhubung dengan Purchase Request ini.']);
+            }
 
             $this->assertCbaApprovedAndComplete($approvedCba, $purchaseRequest, $policy, $workflow, $request->user());
         }
@@ -1080,6 +1186,31 @@ class AdvancedProcurementController extends Controller
         ]);
     }
 
+    public function rejectCba(Request $request, ComparativeBidAnalysis $cba, ApprovalWorkflowService $workflow): JsonResponse
+    {
+        if ($cba->status === 'approved') {
+            throw ValidationException::withMessages(['status' => 'CBA yang sudah disetujui tidak dapat direject.']);
+        }
+        $notes = trim((string) $request->input('notes', ''));
+        $progress = $workflow->progressFor('cba', $cba, $request->user());
+        if (($progress['status'] ?? null) === 'in_progress') {
+            $workflow->reject('cba', $cba, $request->user(), $notes !== '' ? $notes : 'CBA direject oleh approver.');
+        } elseif (! $request->user()->hasPermission('procurement.cba.approve')) {
+            abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki izin untuk mereject CBA ini.');
+        }
+
+        $cba->update([
+            'status' => 'draft',
+            'updated_by' => $request->user()->id,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'CBA direject dan dikembalikan ke draft untuk revisi.',
+            'data' => $this->formatCba($cba->fresh(['purchaseRequest.lines', 'rfq.purchaseRequest.lines', 'vendors', 'quotations.vendor', 'selectedVendor:id,code,name', 'selectedQuotation', 'formalRfq'])),
+        ]);
+    }
+
     /**
      * Step 4 (PO / Contract from CBA): STRICTLY requires Approved CBA AND formal RFQ created first!
      */
@@ -1115,6 +1246,9 @@ class AdvancedProcurementController extends Controller
         ]);
 
         $cba->loadMissing(['selectedQuotation.vendor']);
+        if (! $cba->selectedQuotation) {
+            throw ValidationException::withMessages(['selected_quotation_id' => 'Quotation pemenang pada CBA tidak ditemukan atau telah dihapus.']);
+        }
         $issueType = $data['issue_type'] ?? 'po';
 
         return $this->issuePoOrContract(
@@ -1840,8 +1974,14 @@ class AdvancedProcurementController extends Controller
             'analysis_date' => $cba->analysis_date?->toDateString(),
             'selected_vendor_id' => $cba->selected_vendor_id,
             'selected_vendor_name' => $cba->selectedVendor?->name,
+            'selected_vendor' => $cba->selectedVendor?->only(['id', 'code', 'name']),
             'selected_quotation_id' => $cba->selected_quotation_id,
             'selected_quotation_amount' => $cba->selectedQuotation?->total_amount,
+            'selected_quotation' => $cba->selectedQuotation ? [
+                'id' => $cba->selectedQuotation->id,
+                'quotation_number' => $cba->selectedQuotation->quotation_number,
+                'total_amount' => $cba->selectedQuotation->total_amount,
+            ] : null,
             'selection_reason' => $cba->selection_reason,
             'remarks' => $cba->remarks,
             'bidding_results' => $cba->bidding_results,
