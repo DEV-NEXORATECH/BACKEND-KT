@@ -34,10 +34,18 @@ class AdvancedProcurementController extends Controller
         return app(ProcurementPolicyService::class)->resolve($amount, $itemTypes, $referenceDate, $isCompleted);
     }
 
+    private function canAccessAllProcurement($user): bool
+    {
+        return app(DataScopeService::class)->canAccessAll($user)
+            || in_array($user?->role?->slug, ['procurement-officer', 'procurement-manager'], true);
+    }
+
     public function rfqs(Request $request): JsonResponse
     {
         $query = $this->rfqListingQuery($request);
-        app(DataScopeService::class)->applyRelatedProjectScope($query, $request->user(), 'created_by', 'purchaseRequest');
+        if (! $this->canAccessAllProcurement($request->user())) {
+            app(DataScopeService::class)->applyRelatedProjectScope($query, $request->user(), 'created_by', 'purchaseRequest');
+        }
 
         return $this->rfqResponse($query, $request);
     }
@@ -46,7 +54,8 @@ class AdvancedProcurementController extends Controller
     {
         $user = $request->user();
         $hasViewPermission = $user->hasPermission('procurement.cba.view');
-        $assignedCbaIds = $hasViewPermission
+        $canAccessAll = $this->canAccessAllProcurement($user);
+        $assignedCbaIds = ($hasViewPermission && $canAccessAll)
             ? []
             : array_values(array_unique(array_merge(
                 app(ApprovalWorkflowService::class)->assignedApprovableIdsFor($user, 'cba', ComparativeBidAnalysis::class),
@@ -86,10 +95,10 @@ class AdvancedProcurementController extends Controller
             });
 
         $cbaQuery = $request->query('sort') === 'oldest' ? $cbaQuery->oldest('id') : $cbaQuery->latest('id');
-        if ($hasViewPermission && ! app(\App\Services\Rbac\DataScopeService::class)->canAccessAll($request->user())) {
-            $projectIds = app(\App\Services\Rbac\DataScopeService::class)->accessibleProjectIds($request->user());
-            $cbaQuery->where(function ($scope) use ($request, $projectIds, $assignedCbaIds) {
-                $scope->where('created_by', $request->user()->id);
+        if ($hasViewPermission && ! $canAccessAll) {
+            $projectIds = app(DataScopeService::class)->accessibleProjectIds($user);
+            $cbaQuery->where(function ($scope) use ($user, $projectIds, $assignedCbaIds) {
+                $scope->where('created_by', $user->id);
                 if ($projectIds !== []) {
                     $scope->orWhereHas('purchaseRequest', fn ($pr) => $pr->whereIn('project_id', $projectIds))
                         ->orWhereHas('rfq.purchaseRequest', fn ($pr) => $pr->whereIn('project_id', $projectIds));

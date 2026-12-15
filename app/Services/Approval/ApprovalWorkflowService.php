@@ -1082,7 +1082,7 @@ class ApprovalWorkflowService
     /** Return IDs of active in-progress documents whose current level is assigned to the given user. */
     public function assignedApprovableIdsFor(User $user, string $module, string $modelClass): array
     {
-        $employeeId = $user->employee()->value('id');
+        $employeeId = app(ApprovalIdentityResolver::class)->employeeId($user);
 
         return ApprovalWorkflowAction::query()
             ->select('approval_workflow_actions.*')

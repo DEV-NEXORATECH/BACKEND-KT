@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Master\ApprovalMatrix;
 use App\Models\Master\BudgetCategory;
 use App\Models\Master\BudgetLine;
 use App\Models\Master\ChartOfAccount;
@@ -176,6 +177,107 @@ class AdvancedProcurementTest extends TestCase
         $this->postJson('/api/v1/procurement/po-amendments/'.$amendment->json('data.id').'/approve')->assertOk();
         $this->postJson("/api/v1/procurement/purchase-orders/{$poId}/vendor-evaluations", ['quality_score' => 5, 'delivery_score' => 4, 'price_score' => 4, 'service_score' => 5])
             ->assertCreated()->assertJsonPath('data.overall_score', '4.5');
+    }
+
+    public function test_scoped_cba_approver_and_procurement_officer_can_view_and_approve_cba(): void
+    {
+        Storage::fake('public');
+        [$creator, $pr, $vendorA, $vendorB, $vendorC] = $this->fixture();
+
+        $cbaViewPerm = Permission::firstOrCreate(['slug' => 'procurement.cba.view'], ['name' => 'procurement.cba.view']);
+        $cbaApprovePerm = Permission::firstOrCreate(['slug' => 'procurement.cba.approve'], ['name' => 'procurement.cba.approve']);
+        $rfqViewPerm = Permission::firstOrCreate(['slug' => 'procurement.rfq.view'], ['name' => 'procurement.rfq.view']);
+
+        // Generic scoped role WITH procurement.cba.view (not creator, not project-assigned, not super-admin)
+        $scopedRole = Role::create(['name' => 'Scoped Approver Role', 'slug' => 'scoped-approver-role']);
+        $scopedRole->permissions()->attach([$cbaViewPerm->id, $cbaApprovePerm->id]);
+        $assignedApprover = User::factory()->create(['name' => 'Assigned Approver', 'role_id' => $scopedRole->id, 'is_active' => true]);
+        $unrelatedViewer = User::factory()->create(['name' => 'Unrelated Viewer', 'role_id' => $scopedRole->id, 'is_active' => true]);
+
+        // Procurement officer (like Riki Suryandi) who did NOT create this CBA
+        $procurementOfficerRole = Role::create(['name' => 'Procurement Officer', 'slug' => 'procurement-officer']);
+        $procurementOfficerRole->permissions()->attach([$cbaViewPerm->id, $cbaApprovePerm->id, $rfqViewPerm->id]);
+        $procurementOfficer = User::factory()->create(['name' => 'Riki Suryandi', 'role_id' => $procurementOfficerRole->id, 'is_active' => true]);
+
+        ApprovalMatrix::create([
+            'module' => 'cba',
+            'level' => 1,
+            'min_amount' => 0,
+            'max_amount' => 999999999999,
+            'role_id' => $scopedRole->id,
+            'user_id' => $assignedApprover->id,
+            'approver_title' => 'Project Manager / Budget Holder',
+            'is_active' => true,
+        ]);
+
+        // Creator builds & finalizes CBA (triggers CBA approval workflow for $assignedApprover)
+        $cbaId = $this->actingAs($creator, 'sanctum')
+            ->postJson("/api/v1/procurement/purchase-requests/{$pr->id}/cba", [
+                'analysis_date' => '2026-09-22',
+                'vendor_ids' => [$vendorA->id, $vendorB->id, $vendorC->id],
+                'prepared_by' => 'Procurement Officer',
+                'prepared_by_position' => 'Supply Chain',
+                'budget_holder_name' => 'Assigned Approver',
+                'budget_holder_position' => 'Budget Holder',
+                'panelist_1_name' => $creator->name,
+                'panelist_1_position' => 'Panelist',
+            ])
+            ->assertCreated()
+            ->json('data.id');
+
+        $quoteIds = [];
+        foreach ([$vendorA, $vendorB, $vendorC] as $idx => $vendor) {
+            $quoteIds[] = $this->post("/api/v1/procurement/cba/{$cbaId}/quotations", [
+                'vendor_id' => $vendor->id,
+                'quotation_number' => 'Q-SCOPE-'.($idx + 1),
+                'quotation_date' => '2026-09-21',
+                'total_amount' => 55000000 + ($idx * 1000000),
+                'delivery_terms' => '5 days',
+                'quotation_document' => UploadedFile::fake()->create("quote-{$idx}.pdf", 20, 'application/pdf'),
+            ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+        }
+
+        $this->putJson("/api/v1/procurement/cba/{$cbaId}/panelist-scores", [
+            'panelist_number' => 1,
+            'scores' => [
+                (string) $quoteIds[0] => ['technical_score' => 92, 'financial_score' => 95],
+                (string) $quoteIds[1] => ['technical_score' => 85, 'financial_score' => 88],
+                (string) $quoteIds[2] => ['technical_score' => 80, 'financial_score' => 82],
+            ],
+        ])->assertOk();
+
+        $this->postJson("/api/v1/procurement/cba/{$cbaId}/finalize", [
+            'analysis_date' => '2026-09-22',
+            'selected_quotation_id' => $quoteIds[0],
+            'selection_reason' => 'Lowest cost with best technical score.',
+        ])->assertOk();
+
+        // 1. Assigned approver WITH procurement.cba.view MUST see the CBA in listing & can approve it
+        $this->actingAs($assignedApprover, 'sanctum')
+            ->getJson('/api/v1/procurement/cba')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $cbaId)
+            ->assertJsonPath('data.0.cba.approval_progress.can_approve', true);
+
+        // 2. Procurement officer (even if not creator / not assigned to project) MUST see the CBA
+        $this->actingAs($procurementOfficer, 'sanctum')
+            ->getJson('/api/v1/procurement/cba')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $cbaId);
+
+        // 3. Unrelated scoped user with procurement.cba.view MUST NOT see other users' CBA
+        $this->actingAs($unrelatedViewer, 'sanctum')
+            ->getJson('/api/v1/procurement/cba')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+
+        // 4. Assigned approver approves the CBA cleanly
+        $this->actingAs($assignedApprover, 'sanctum')
+            ->postJson("/api/v1/procurement/cba/{$cbaId}/approve", ['notes' => 'Approved by scoped approver'])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'approved');
     }
 
     private function fixture(): array
