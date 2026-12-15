@@ -248,7 +248,7 @@ class ProcurementFulfillmentController extends Controller
         ]);
         if (! app(DataScopeService::class)->canAccessAll($request->user())) {
             $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
-            $assignedInvoiceIds = app(ApprovalWorkflowService::class)->assignedApprovableIdsFor($request->user(), 'ap', SupplierInvoice::class);
+            $assignedInvoiceIds = app(ApprovalWorkflowService::class)->visibleApprovableIdsFor($request->user(), 'ap', SupplierInvoice::class);
             $query->where(function ($inner) use ($request, $projectIds, $assignedInvoiceIds) {
                 $inner->where('created_by', $request->user()->id);
                 if ($projectIds !== []) {
@@ -1530,7 +1530,9 @@ class ProcurementFulfillmentController extends Controller
     {
         if (app(DataScopeService::class)->canAccessAll($request->user())) return;
         if ((int) $supplierInvoice->created_by === (int) $request->user()->id) return;
-        if (app(ApprovalWorkflowService::class)->progressFor('ap', $supplierInvoice, $request->user())['can_approve'] ?? false) return;
+        $workflow = app(ApprovalWorkflowService::class);
+        if ($workflow->progressFor('ap', $supplierInvoice, $request->user())['can_approve'] ?? false) return;
+        if (in_array((int) $supplierInvoice->id, $workflow->visibleApprovableIdsFor($request->user(), 'ap', SupplierInvoice::class), true)) return;
         $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
         $supplierInvoice->loadMissing(['purchaseOrder.purchaseRequest', 'purchaseRequest', 'contract']);
         $projectId = $supplierInvoice->purchaseOrder?->purchaseRequest?->project_id

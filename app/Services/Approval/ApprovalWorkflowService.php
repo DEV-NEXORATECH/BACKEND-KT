@@ -1109,6 +1109,24 @@ class ApprovalWorkflowService
             ->all();
     }
 
+    /** Return IDs of documents currently assigned to the user OR previously acted on by the user. */
+    public function visibleApprovableIdsFor(User $user, string $module, string $modelClass): array
+    {
+        $assignedIds = $this->assignedApprovableIdsFor($user, $module, $modelClass);
+
+        $actedIds = ApprovalWorkflowAction::query()
+            ->join('approval_workflow_runs', 'approval_workflow_runs.id', '=', 'approval_workflow_actions.approval_workflow_run_id')
+            ->where('approval_workflow_runs.module', $module)
+            ->where('approval_workflow_runs.approvable_type', $modelClass)
+            ->where('approval_workflow_actions.action_by', $user->id)
+            ->whereIn('approval_workflow_actions.status', ['approved', 'rejected', 'returned_for_revision'])
+            ->pluck('approval_workflow_runs.approvable_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        return array_values(array_unique(array_merge($assignedIds, $actedIds)));
+    }
+
     private function isSuperAdmin(User $user): bool
     {
         $slug = strtolower((string) ($user->role?->slug ?? ''));

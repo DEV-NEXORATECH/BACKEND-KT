@@ -44,22 +44,24 @@ class SupplierContractNotificationController extends Controller
     public function index(Request $request): JsonResponse
     {
         $query = SupplierContractNotification::with($this->scnRelations);
-        if (! app(DataScopeService::class)->canAccessAll($request->user())) {
+        $canAccessAll = app(DataScopeService::class)->canAccessAll($request->user())
+            || in_array($request->user()?->role?->slug, ['procurement-officer', 'procurement-manager'], true);
+        if (! $canAccessAll) {
             $projectIds = app(DataScopeService::class)->accessibleProjectIds($request->user());
             $workflow = app(ApprovalWorkflowService::class);
-            $assignedScnIds = array_unique(array_merge(
-                $workflow->assignedApprovableIdsFor($request->user(), 'scn', SupplierContractNotification::class),
-                $workflow->assignedApprovableIdsFor($request->user(), 'consultant_deliverable', SupplierContractNotification::class),
+            $visibleScnIds = array_unique(array_merge(
+                $workflow->visibleApprovableIdsFor($request->user(), 'scn', SupplierContractNotification::class),
+                $workflow->visibleApprovableIdsFor($request->user(), 'consultant_deliverable', SupplierContractNotification::class),
             ));
-            $query->where(function ($inner) use ($request, $projectIds, $assignedScnIds) {
+            $query->where(function ($inner) use ($request, $projectIds, $visibleScnIds) {
                 $inner->where('created_by', $request->user()->id);
                 if ($projectIds !== []) {
                     $inner->orWhereHas('purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
                         ->orWhereHas('purchaseOrder.purchaseRequest', fn ($q) => $q->whereIn('project_id', $projectIds))
                         ->orWhereHas('contract', fn ($q) => $q->whereIn('project_id', $projectIds));
                 }
-                if ($assignedScnIds !== []) {
-                    $inner->orWhereIn('id', $assignedScnIds);
+                if ($visibleScnIds !== []) {
+                    $inner->orWhereIn('id', $visibleScnIds);
                 }
             });
         }

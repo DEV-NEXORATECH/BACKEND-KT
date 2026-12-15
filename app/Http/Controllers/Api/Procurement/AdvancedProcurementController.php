@@ -58,7 +58,7 @@ class AdvancedProcurementController extends Controller
         $assignedCbaIds = ($hasViewPermission && $canAccessAll)
             ? []
             : array_values(array_unique(array_merge(
-                app(ApprovalWorkflowService::class)->assignedApprovableIdsFor($user, 'cba', ComparativeBidAnalysis::class),
+                app(ApprovalWorkflowService::class)->visibleApprovableIdsFor($user, 'cba', ComparativeBidAnalysis::class),
                 $this->panelistCbaIdsFor($user),
             )));
 

@@ -273,11 +273,17 @@ class AdvancedProcurementTest extends TestCase
             ->assertOk()
             ->assertJsonCount(0, 'data');
 
-        // 4. Assigned approver approves the CBA cleanly
+        // 4. Assigned approver approves the CBA cleanly and STILL sees it in listing afterwards
         $this->actingAs($assignedApprover, 'sanctum')
             ->postJson("/api/v1/procurement/cba/{$cbaId}/approve", ['notes' => 'Approved by scoped approver'])
             ->assertOk()
             ->assertJsonPath('data.status', 'approved');
+
+        $this->actingAs($assignedApprover, 'sanctum')
+            ->getJson('/api/v1/procurement/cba')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $cbaId);
     }
 
     private function fixture(): array
