@@ -55,8 +55,10 @@ class PurchaseRequestController extends Controller
         'supplierInvoices:id,purchase_request_id,purchase_order_id,contract_id,invoice_number,status,match_status,total_amount',
         'purchaseOrders:id,purchase_request_id,po_number,status,approved_at',
         'purchaseOrders.goodsReceipts:id,purchase_order_id,grn_number,status',
+        'purchaseOrders.scns:id,purchase_order_id,purchase_request_id,scn_number,status,issued_at,is_consultant_deliverable',
         'contracts:id,purchase_request_id,contract_number,status,total_value,payment_method',
-        'scns:id,purchase_request_id,scn_number,status,issued_at',
+        'contracts.scns:id,contract_id,purchase_request_id,scn_number,status,issued_at,is_consultant_deliverable',
+        'scns:id,purchase_request_id,purchase_order_id,contract_id,scn_number,status,issued_at,is_consultant_deliverable',
     ];
 
     public function pdf(Request $request, PurchaseRequest $purchaseRequest)
@@ -976,6 +978,17 @@ class PurchaseRequestController extends Controller
                 'total_value' => $contract->total_value,
                 'payment_method' => $contract->payment_method,
             ])->values(),
+            'scns' => $purchaseRequest->scns
+                ->concat($purchaseRequest->purchaseOrders->flatMap(fn ($po) => $po->scns ?? collect()))
+                ->concat($purchaseRequest->contracts->flatMap(fn ($contract) => $contract->scns ?? collect()))
+                ->unique('id')
+                ->filter(fn ($scn) => ! $scn->is_consultant_deliverable && strtolower((string) $scn->status) !== 'cancelled')
+                ->map(fn ($scn) => [
+                    'id' => $scn->id,
+                    'scn_number' => $scn->scn_number,
+                    'status' => $scn->status,
+                    'issued_at' => $scn->issued_at?->toISOString(),
+                ])->values(),
             'supplier_invoices' => $purchaseRequest->supplierInvoices->map(fn ($invoice) => [
                 'id' => $invoice->id,
                 'purchase_order_id' => $invoice->purchase_order_id,

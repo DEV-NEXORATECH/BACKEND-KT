@@ -376,6 +376,8 @@ class ProcurementFulfillmentController extends Controller
             'vendor:id,code,name',
             'lines',
             'goodsReceipts.lines',
+            'scns:id,purchase_order_id,scn_number,status,is_consultant_deliverable',
+            'supplierInvoices:id,purchase_order_id,invoice_number,status',
         ]);
         // Apply a year filter only when the caller explicitly asks for one.
         $query->when($request->filled('fiscal_year_id'), function ($q) use ($request) {
@@ -1562,6 +1564,8 @@ class ProcurementFulfillmentController extends Controller
             'lines.budgetLine.glAccount:id,code,name',
             'lines.budgetLine.currency:id,code,name',
             'goodsReceipts.lines',
+            'scns:id,purchase_order_id,scn_number,status,is_consultant_deliverable',
+            'supplierInvoices:id,purchase_order_id,invoice_number,status',
         ]);
 
         $fiscalYear = $po->getRelationValue('fiscalYear');
@@ -1571,6 +1575,18 @@ class ProcurementFulfillmentController extends Controller
         $approvedBy = $po->getRelationValue('approvedBy');
         $lines = $po->getRelationValue('lines') ?? collect();
         $goodsReceipts = $po->getRelationValue('goodsReceipts') ?? collect();
+        $scns = $po->getRelationValue('scns') ?? collect();
+        $supplierInvoices = $po->getRelationValue('supplierInvoices') ?? collect();
+        $activeScn = $scns
+            ->filter(fn ($scn) => ! $scn->is_consultant_deliverable && strtolower((string) $scn->status) !== 'cancelled')
+            ->sortByDesc('id')
+            ->first();
+        $hasScn = $activeScn !== null;
+        $scnCompleted = $activeScn !== null && in_array(strtolower((string) $activeScn->status), ['issued', 'completed', 'approved'], true);
+        $activeInvoice = $supplierInvoices
+            ->filter(fn ($inv) => strtolower((string) $inv->status) !== 'cancelled')
+            ->sortByDesc('id')
+            ->first();
         $fulfillmentType = $purchaseRequest?->lines?->contains(fn ($line) => in_array(strtolower((string) ($line->item_type ?: 'goods')), ['service', 'hotel'], true)) ? 'service' : 'goods';
 
         return [
@@ -1620,6 +1636,13 @@ class ProcurementFulfillmentController extends Controller
             'terms' => $po->getAttribute('terms'),
             'status' => $po->getAttribute('status'),
             'fulfillment_type' => $fulfillmentType,
+            'has_scn' => $hasScn,
+            'scn_completed' => $scnCompleted,
+            'scn_number' => $activeScn?->scn_number,
+            'scn_status' => $activeScn?->status,
+            'has_invoice' => $activeInvoice !== null,
+            'invoice_number' => $activeInvoice?->invoice_number,
+            'invoice_status' => $activeInvoice?->status,
             'approval_progress' => app(ApprovalWorkflowService::class)->progressFor('po', $po, request()->user()),
             'subtotal_amount' => $po->getAttribute('subtotal_amount'),
             'total_amount' => $po->getAttribute('total_amount'),
