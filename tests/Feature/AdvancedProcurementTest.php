@@ -24,63 +24,67 @@ class AdvancedProcurementTest extends TestCase
         Storage::fake('public');
         [$user, $pr, $vendorA, $vendorB, $vendorC] = $this->fixture();
 
-        $rfqResponse = $this->actingAs($user, 'sanctum')
+        // Strict gating: > Rp 10 jt cannot create RFQ before CBA is completed and approved
+        $this->actingAs($user, 'sanctum')
             ->postJson("/api/v1/procurement/purchase-requests/{$pr->id}/rfqs", [
                 'rfq_date' => '2026-09-20',
                 'submission_deadline' => '2026-09-25',
                 'vendor_ids' => [$vendorA->id, $vendorB->id, $vendorC->id],
                 'terms' => 'Submit best offer',
             ])
-            ->assertCreated()
-            ->assertJsonPath('data.status', 'issued');
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['cba']);
 
-        $rfqId = $rfqResponse->json('data.id');
-
-        $quotationA = $this->post("/api/v1/procurement/rfqs/{$rfqId}/quotations", [
-            'vendor_id' => $vendorA->id,
-            'quotation_number' => 'Q-A',
-            'quotation_date' => '2026-09-21',
-            'total_amount' => 58000000,
-            'technical_score' => 85,
-            'financial_score' => 95,
-            'delivery_terms' => '7 days',
-            'quotation_document' => UploadedFile::fake()->create('quotation-a.pdf', 20, 'application/pdf'),
-        ], ['Accept' => 'application/json'])->assertCreated()->assertJsonPath('data.total_score', '91.00')->json('data.id');
-
-        $quotationB = $this->post("/api/v1/procurement/rfqs/{$rfqId}/quotations", [
-            'vendor_id' => $vendorB->id,
-            'quotation_number' => 'Q-B',
-            'quotation_date' => '2026-09-21',
-            'total_amount' => 59000000,
-            'technical_score' => 95,
-            'financial_score' => 90,
-            'delivery_terms' => '5 days',
-            'quotation_document' => UploadedFile::fake()->create('quotation-b.pdf', 20, 'application/pdf'),
-        ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
-
-        $quotationC = $this->post("/api/v1/procurement/rfqs/{$rfqId}/quotations", [
-            'vendor_id' => $vendorC->id,
-            'quotation_number' => 'Q-C',
-            'quotation_date' => '2026-09-21',
-            'total_amount' => 59500000,
-            'technical_score' => 90,
-            'financial_score' => 92,
-            'delivery_terms' => '6 days',
-            'quotation_document' => UploadedFile::fake()->create('quotation-c.pdf', 20, 'application/pdf'),
-        ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
-
-        // 1. Save panelist assignment first
-        $cbaId = $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/cba", [
+        // 1. Create CBA from PR with 3 candidate vendors + panelist
+        $cbaId = $this->postJson("/api/v1/procurement/purchase-requests/{$pr->id}/cba", [
             'analysis_date' => '2026-09-22',
+            'vendor_ids' => [$vendorA->id, $vendorB->id, $vendorC->id],
             'prepared_by' => 'Procurement Officer',
             'prepared_by_position' => 'Supply Chain',
             'budget_holder_name' => 'Program Manager',
             'budget_holder_position' => 'Budget Holder',
             'panelist_1_name' => $user->name,
             'panelist_1_position' => 'Panelist',
-        ])->assertCreated()->json('data.id');
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.is_complete', false)
+            ->json('data.id');
 
-        // 2. Panelist submits scores for all quotations
+        // 2. Upload 3 vendor quotations inside CBA
+        $quotationA = $this->post("/api/v1/procurement/cba/{$cbaId}/quotations", [
+            'vendor_id' => $vendorA->id,
+            'quotation_number' => 'Q-A',
+            'quotation_date' => '2026-09-21',
+            'total_amount' => 58000000,
+            'delivery_terms' => '7 days',
+            'quotation_document' => UploadedFile::fake()->create('quotation-a.pdf', 20, 'application/pdf'),
+        ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+
+        $quotationB = $this->post("/api/v1/procurement/cba/{$cbaId}/quotations", [
+            'vendor_id' => $vendorB->id,
+            'quotation_number' => 'Q-B',
+            'quotation_date' => '2026-09-21',
+            'total_amount' => 59000000,
+            'delivery_terms' => '5 days',
+            'quotation_document' => UploadedFile::fake()->create('quotation-b.pdf', 20, 'application/pdf'),
+        ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+
+        $quotationC = $this->post("/api/v1/procurement/cba/{$cbaId}/quotations", [
+            'vendor_id' => $vendorC->id,
+            'quotation_number' => 'Q-C',
+            'quotation_date' => '2026-09-21',
+            'total_amount' => 59500000,
+            'delivery_terms' => '6 days',
+            'quotation_document' => UploadedFile::fake()->create('quotation-c.pdf', 20, 'application/pdf'),
+        ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+
+        // Strict gating: cannot finalize CBA before panelist submits scores
+        $this->postJson("/api/v1/procurement/cba/{$cbaId}/finalize", [
+            'selected_quotation_id' => $quotationB,
+            'selection_reason' => 'Best technical score and fastest delivery.',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['bid_comparison']);
+
+        // 3. Panelist submits scores for all quotations
         $this->putJson("/api/v1/procurement/cba/{$cbaId}/panelist-scores", [
             'panelist_number' => 1,
             'scores' => [
@@ -90,8 +94,14 @@ class AdvancedProcurementTest extends TestCase
             ],
         ])->assertOk();
 
-        // 3. Finalize CBA with winning quotation B
-        $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/cba", [
+        // Strict gating: > Rp 50 jt requires selection_reason (Justification of Decision)
+        $this->postJson("/api/v1/procurement/cba/{$cbaId}/finalize", [
+            'selected_quotation_id' => $quotationB,
+            'selection_reason' => '',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['selection_reason']);
+
+        // 4. Finalize CBA with winning quotation B and justification
+        $this->postJson("/api/v1/procurement/cba/{$cbaId}/finalize", [
             'analysis_date' => '2026-09-22',
             'selected_quotation_id' => $quotationB,
             'selection_reason' => 'Best technical score and fastest delivery.',
@@ -102,22 +112,50 @@ class AdvancedProcurementTest extends TestCase
             'panelist_1_name' => $user->name,
             'panelist_1_position' => 'Panelist',
         ])
-            ->assertCreated()
+            ->assertOk()
             ->assertJsonPath('data.selected_vendor_id', $vendorB->id)
             ->assertJsonPath('data.prepared_by_position', 'Supply Chain')
-            ->assertJsonPath('data.panelist_1_position', 'Panelist');
+            ->assertJsonPath('data.panelist_1_position', 'Panelist')
+            ->assertJsonPath('data.is_complete', true);
 
-        $this->getJson('/api/v1/procurement/cba')
-            ->assertOk()
-            ->assertJsonPath('data.0.id', $rfqId)
-            ->assertJsonPath('data.0.purchase_request.pr_number', 'PR-ADV-001')
-            ->assertJsonPath('data.0.purchase_request.lines.0.item_description', 'Equipment')
-            ->assertJsonPath('data.0.cba.prepared_by_position', 'Supply Chain');
+        // Strict gating: cannot create RFQ before CBA is approved
+        $this->postJson("/api/v1/procurement/cba/{$cbaId}/rfqs", [
+            'rfq_date' => '2026-09-22',
+            'submission_deadline' => '2026-09-25',
+            'terms' => 'Formal RFQ for winning vendor',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['cba']);
 
+        // 5. Approve CBA
         $this->postJson("/api/v1/procurement/cba/{$cbaId}/approve")
             ->assertOk()
             ->assertJsonPath('data.status', 'approved');
 
+        // Strict gating: cannot issue PO from CBA before formal RFQ exists
+        $this->postJson("/api/v1/procurement/cba/{$cbaId}/purchase-orders", [
+            'po_date' => '2026-09-23',
+            'payment_method' => 'ebt',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['rfq']);
+
+        // 6. Create formal RFQ from approved CBA (no approval needed on RFQ)
+        $rfqId = $this->postJson("/api/v1/procurement/cba/{$cbaId}/rfqs", [
+            'rfq_date' => '2026-09-22',
+            'submission_deadline' => '2026-09-25',
+            'terms' => 'Formal RFQ for winning vendor',
+        ])
+            ->assertCreated()
+            ->assertJsonPath('data.status', 'issued')
+            ->assertJsonPath('data.cba_id', $cbaId)
+            ->json('data.id');
+
+        $this->getJson('/api/v1/procurement/cba')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $cbaId)
+            ->assertJsonPath('data.0.purchase_request.pr_number', 'PR-ADV-001')
+            ->assertJsonPath('data.0.purchase_request.lines.0.item_description', 'Equipment')
+            ->assertJsonPath('data.0.cba.prepared_by_position', 'Supply Chain')
+            ->assertJsonPath('data.0.formal_rfq.id', $rfqId);
+
+        // 7. Create PO after formal RFQ is complete
         $poId = $this->postJson("/api/v1/procurement/cba/{$cbaId}/purchase-orders", [
             'po_date' => '2026-09-23',
             'contract_number' => 'CON-001',

@@ -339,20 +339,29 @@ class ProcurementThresholdPolicyTest extends TestCase
         Sanctum::actingAs($ctx['approver']);
         $this->postJson("/api/v1/procurement/purchase-requests/{$prId}/approve")->assertOk();
 
-        // Invite 4 vendors and upload 4 quotations (more than min 3!)
-        $rfqId = $this->postJson("/api/v1/procurement/purchase-requests/{$prId}/rfqs", [
+        // Strict gating: Tier 3 (> Rp 10 jt) blocks RFQ creation before CBA is completed and approved
+        $this->postJson("/api/v1/procurement/purchase-requests/{$prId}/rfqs", [
             'rfq_date' => '2026-06-10',
+            'vendor_ids' => [$ctx['vendors'][0]->id, $ctx['vendors'][1]->id, $ctx['vendors'][2]->id],
+        ])->assertUnprocessable()->assertJsonValidationErrors(['cba']);
+
+        // Create CBA from PR inviting 4 vendors (more than min 3!)
+        $cbaId = $this->postJson("/api/v1/procurement/purchase-requests/{$prId}/cba", [
+            'analysis_date' => '2026-06-12',
             'vendor_ids' => [
                 $ctx['vendors'][0]->id,
                 $ctx['vendors'][1]->id,
                 $ctx['vendors'][2]->id,
                 $ctx['vendors'][3]->id,
             ],
+            'prepared_by' => 'Procurement Officer',
+            'panelist_1_name' => $ctx['approver']->name,
+            'panelist_1_position' => 'Panelist',
         ])->assertCreated()->json('data.id');
 
         $quoteIds = [];
         foreach ([0, 1, 2, 3] as $idx) {
-            $quoteIds[] = $this->post("/api/v1/procurement/rfqs/{$rfqId}/quotations", [
+            $quoteIds[] = $this->post("/api/v1/procurement/cba/{$cbaId}/quotations", [
                 'vendor_id' => $ctx['vendors'][$idx]->id,
                 'quotation_number' => "Q-T3-0{$idx}",
                 'quotation_date' => '2026-06-11',
@@ -361,14 +370,6 @@ class ProcurementThresholdPolicyTest extends TestCase
             ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
         }
         $this->assertCount(4, $quoteIds);
-
-        // Tier 3 now requires CBA before issuing the contract.
-        $cbaId = $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/cba", [
-            'analysis_date' => '2026-06-12',
-            'prepared_by' => 'Procurement Officer',
-            'panelist_1_name' => $ctx['approver']->name,
-            'panelist_1_position' => 'Panelist',
-        ])->assertCreated()->json('data.id');
 
         $scores = [];
         foreach ($quoteIds as $quoteId) {
@@ -379,14 +380,24 @@ class ProcurementThresholdPolicyTest extends TestCase
             'scores' => $scores,
         ])->assertOk();
 
-        $this->postJson("/api/v1/procurement/rfqs/{$rfqId}/cba", [
+        // Tier 3 (10-50 jt) allows finalizing CBA even without selection_reason (justification mandatory only > 50 jt)
+        $this->postJson("/api/v1/procurement/cba/{$cbaId}/finalize", [
             'analysis_date' => '2026-06-12',
             'selected_quotation_id' => $quoteIds[0],
-            'selection_reason' => 'Lowest responsive technical and financial proposal.',
             'prepared_by' => 'Procurement Officer',
             'panelist_1_name' => $ctx['approver']->name,
             'panelist_1_position' => 'Panelist',
-        ])->assertCreated();
+        ])->assertOk()->assertJsonPath('data.is_complete', true);
+
+        $this->postJson("/api/v1/procurement/cba/{$cbaId}/approve")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'approved');
+
+        // Formal RFQ from approved CBA (no approval required)
+        $rfqId = $this->postJson("/api/v1/procurement/cba/{$cbaId}/rfqs", [
+            'rfq_date' => '2026-06-12',
+            'submission_deadline' => '2026-06-14',
+        ])->assertCreated()->json('data.id');
 
         $contractRes = $this->postJson("/api/v1/procurement/cba/{$cbaId}/purchase-orders", [
             'issue_type' => 'contract',
@@ -403,7 +414,7 @@ class ProcurementThresholdPolicyTest extends TestCase
             ->assertJsonPath('data.pr_estimated_total', '20000000.00')
             ->assertJsonPath('data.price_variance', '-1500000.00');
 
-        // Activate contract -> create SCN linked to contract -> issue SCN -> record Invoice linked to contract -> 3-way match
+        // Activate contract -> create SCN linked to contract -> issue SCN -> record Invoice linked to contract
         $this->postJson("/api/v1/procurement/contracts/{$contractId}/activate")->assertOk();
 
         $scnId = $this->postJson('/api/v1/procurement/scns', [
@@ -428,10 +439,6 @@ class ProcurementThresholdPolicyTest extends TestCase
 
         $invoiceId = $invRes->json('data.id');
 
-        $this->postJson("/api/v1/procurement/supplier-invoices/{$invoiceId}/three-way-match")
-            ->assertOk()
-            ->assertJsonPath('data.match_status', 'matched');
-
         // Completing contract MUST NOT create a duplicate SupplierInvoice — must reuse existing invoice!
         $completeRes = $this->postJson("/api/v1/procurement/contracts/{$contractId}/completed")->assertOk();
         $completeRes->assertJsonPath('ap_invoice_id', $invoiceId);
@@ -455,9 +462,11 @@ class ProcurementThresholdPolicyTest extends TestCase
         $this->assertSame(3, $service->resolve(50000000)['tier']);
         $this->assertNull($service->resolve(50000000)['max_quotes']);
         $this->assertTrue($service->resolve(50000000)['requires_cba']);
+        $this->assertFalse($service->resolve(50000000)['requires_justification']);
 
         $this->assertSame(4, $service->resolve(50000001)['tier']);
         $this->assertTrue($service->resolve(50000001)['requires_cba']);
+        $this->assertTrue($service->resolve(50000001)['requires_justification']);
         $this->assertSame('3 Weeks', $service->resolve(150000000)['time_process_label']);
 
         $this->assertSame(5, $service->resolve(150000001)['tier']);
@@ -532,10 +541,10 @@ class ProcurementThresholdPolicyTest extends TestCase
         $invoice = SupplierInvoice::with('lines')->findOrFail($apInvoiceId);
         $this->assertCount(1, $invoice->lines);
 
-        // 3-Way Match on Contract invoice must find Contract GRN automatically -> matched
-        $this->postJson("/api/v1/procurement/supplier-invoices/{$apInvoiceId}/three-way-match")
-            ->assertOk()
-            ->assertJsonPath('data.match_status', 'matched');
+        // 3-Way Match endpoint is removed; contract invoice submits directly to AP approval
+        $removedRes = $this->postJson("/api/v1/procurement/supplier-invoices/{$apInvoiceId}/three-way-match");
+        $this->assertTrue(in_array($removedRes->status(), [404, 405], true));
+        $this->postJson("/api/v1/finance/ap/invoices/{$apInvoiceId}/submit")->assertOk();
 
         // 3. Waiver store ignores status=approved injection, and rejecting waiver releases PR procurement_route
         Sanctum::actingAs($ctx['requester']);
@@ -620,7 +629,6 @@ class ProcurementThresholdPolicyTest extends TestCase
         $invoiceId = $this->postJson("/api/v1/procurement/contracts/{$contractId}/completed")
             ->assertOk()
             ->json('ap_invoice_id');
-        $this->postJson("/api/v1/procurement/supplier-invoices/{$invoiceId}/three-way-match")->assertOk();
         $this->postJson("/api/v1/finance/ap/invoices/{$invoiceId}/submit")->assertOk();
 
         // Ensure liability COA exists for final posting

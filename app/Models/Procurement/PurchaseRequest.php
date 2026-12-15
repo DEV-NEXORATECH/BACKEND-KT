@@ -139,6 +139,11 @@ class PurchaseRequest extends Model
         return $this->hasMany(Rfq::class);
     }
 
+    public function cbas(): HasMany
+    {
+        return $this->hasMany(ComparativeBidAnalysis::class, 'purchase_request_id');
+    }
+
     public function waivers(): HasMany
     {
         return $this->hasMany(ProcurementWaiver::class, 'purchase_request_id');

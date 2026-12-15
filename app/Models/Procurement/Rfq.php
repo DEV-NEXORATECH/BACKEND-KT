@@ -30,7 +30,7 @@ class Rfq extends Model
     protected $table = 'rfqs';
 
     protected $fillable = [
-        'fiscal_year_id', 'purchase_request_id', 'rfq_number', 'rfq_date', 'submission_deadline',
+        'fiscal_year_id', 'purchase_request_id', 'cba_id', 'rfq_number', 'rfq_date', 'submission_deadline',
         'required_delivery_date', 'delivery_method', 'payment_terms', 'supplier_vendor_id',
         'supplier_contact_name', 'supplier_email', 'supplier_phone', 'supplier_fax', 'supplier_mobile', 'supplier_address',
         'procurement_contact_name', 'procurement_contact_email', 'procurement_address',
@@ -49,6 +49,7 @@ class Rfq extends Model
     ];
 
     public function purchaseRequest(): BelongsTo { return $this->belongsTo(PurchaseRequest::class); }
+    public function sourceCba(): BelongsTo { return $this->belongsTo(ComparativeBidAnalysis::class, 'cba_id'); }
     public function vendors(): BelongsToMany { return $this->belongsToMany(Vendor::class, 'rfq_vendors')->withPivot('status')->withTimestamps(); }
     public function quotations(): HasMany { return $this->hasMany(VendorQuotation::class, 'rfq_id'); }
     public function cba(): HasOne { return $this->hasOne(ComparativeBidAnalysis::class, 'rfq_id'); }

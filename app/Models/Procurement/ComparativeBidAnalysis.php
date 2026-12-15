@@ -6,6 +6,9 @@ use App\Models\Master\Vendor;
 use App\Traits\AuditTrailTrait;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Carbon;
 
@@ -36,7 +39,10 @@ class ComparativeBidAnalysis extends Model
     protected $casts = ['analysis_date' => 'date', 'approved_at' => 'datetime', 'attachments' => 'array', 'bid_comparison' => 'array'];
 
     public function rfq(): BelongsTo { return $this->belongsTo(Rfq::class, 'rfq_id'); }
+    public function formalRfq(): HasOne { return $this->hasOne(Rfq::class, 'cba_id'); }
     public function purchaseRequest(): BelongsTo { return $this->belongsTo(PurchaseRequest::class, 'purchase_request_id'); }
+    public function vendors(): BelongsToMany { return $this->belongsToMany(Vendor::class, 'cba_vendors', 'cba_id', 'vendor_id')->withPivot('status')->withTimestamps(); }
+    public function quotations(): HasMany { return $this->hasMany(VendorQuotation::class, 'cba_id'); }
     public function selectedVendor(): BelongsTo { return $this->belongsTo(Vendor::class, 'selected_vendor_id'); }
     public function selectedQuotation(): BelongsTo { return $this->belongsTo(VendorQuotation::class, 'selected_quotation_id'); }
 }

@@ -157,9 +157,7 @@ class ReportsDashboardController extends Controller
             ->when($projectId, fn ($q) => $q->whereHas('purchaseOrder.purchaseRequest', fn ($r) => $r->where('project_id', $projectId)))
             ->when($startDate, fn ($q) => $q->whereDate('invoice_date', '>=', $startDate))
             ->when($endDate, fn ($q) => $q->whereDate('invoice_date', '<=', $endDate))
-            ->where(function ($q) {
-            $q->whereIn('match_status', ['unchecked', 'mismatch', 'draft'])->orWhere('status', 'draft');
-            })->count();
+            ->where('status', 'draft')->count();
 
         $pipelineStatus = [
             'pr_pending_approval' => PurchaseRequest::query()->where('status', 'submitted')

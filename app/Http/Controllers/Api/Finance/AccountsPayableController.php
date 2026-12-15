@@ -168,18 +168,58 @@ class AccountsPayableController extends Controller
         return response()->json(['success' => true, 'message' => 'AP invoice berhasil diperbarui.', 'data' => $this->formatInvoice($supplierInvoice->fresh(['vendor:id,code,name']))]);
     }
 
-    public function postInvoice(Request $request, SupplierInvoice $supplierInvoice): JsonResponse
+    public function submitInvoice(Request $request, SupplierInvoice $supplierInvoice, ApprovalWorkflowService $workflow): JsonResponse
+    {
+        if (in_array($supplierInvoice->status, ['posted', 'paid', 'cancelled'], true)) {
+            throw ValidationException::withMessages(['status' => 'Invoice ini tidak dapat diajukan ke Approval Matrix dari status saat ini.']);
+        }
+        $run = $workflow->start('ap', $supplierInvoice, (float) $supplierInvoice->total_amount, $supplierInvoice->created_by ?: $request->user()->id);
+
+        return response()->json([
+            'success' => true,
+            'workflow_managed' => (bool) $run,
+            'message' => $run ? 'Invoice AP diajukan ke Approval Matrix.' : 'Tidak ada Approval Matrix AP aktif; invoice siap diposting.',
+            'data' => $this->formatInvoice($supplierInvoice->fresh(['vendor:id,code,name', 'purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'lines'])),
+        ]);
+    }
+
+    public function rejectInvoice(Request $request, SupplierInvoice $supplierInvoice, ApprovalWorkflowService $workflow): JsonResponse
+    {
+        $data = $request->validate(['notes' => ['required', 'string', 'max:500']]);
+        if (in_array($supplierInvoice->status, ['posted', 'paid', 'cancelled'], true)) {
+            throw ValidationException::withMessages(['status' => 'Invoice tidak dapat direject dari status saat ini.']);
+        }
+
+        $workflow->reject('ap', $supplierInvoice, $request->user(), $data['notes']);
+        $supplierInvoice->update(['status' => 'draft', 'updated_by' => $request->user()->id]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Invoice AP direject dan dapat diajukan ulang.',
+            'data' => $this->formatInvoice($supplierInvoice->fresh(['vendor:id,code,name', 'purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'lines'])),
+        ]);
+    }
+
+    public function postInvoice(Request $request, SupplierInvoice $supplierInvoice, ApprovalWorkflowService $workflow): JsonResponse
     {
         app(AccountingPeriodService::class)->ensureOpen($supplierInvoice->invoice_date->toDateString(), 'invoice_date');
-        if (! in_array($supplierInvoice->match_status, ['matched', 'partial_match'], true)) {
-            throw ValidationException::withMessages(['match_status' => 'The invoice must be matched or partially matched before AP posting.']);
-        }
         if (in_array($supplierInvoice->status, ['posted', 'paid'], true)) {
             throw ValidationException::withMessages(['status' => 'Invoice sudah diposting.']);
         }
 
-        if (! $request->user()->hasPermission('ap.post')) {
+        $approval = $workflow->approve('ap', $supplierInvoice, $request->user(), $request->input('notes'));
+        if (! $approval['managed'] && ! $request->user()->hasPermission('ap.post')) {
             abort(Response::HTTP_FORBIDDEN, 'Tidak memiliki permission ap.post untuk memposting invoice ini.');
+        }
+        if (! $approval['managed'] && $workflow->requiresApproval('ap', $supplierInvoice, (float) $supplierInvoice->total_amount)) {
+            throw ValidationException::withMessages(['approval' => 'The invoice must be submitted to the AP Approval Matrix before posting.']);
+        }
+        if ($approval['managed'] && ! $approval['completed']) {
+            return response()->json([
+                'success' => true,
+                'message' => "Approval AP tahap selesai. Menunggu approver level {$approval['next_level']}.",
+                'data' => $this->formatInvoice($supplierInvoice->fresh(['vendor:id,code,name', 'purchaseOrder:id,po_number', 'goodsReceipt:id,grn_number', 'lines'])),
+            ]);
         }
 
         $apAccount = ChartOfAccount::query()->where('account_type', 'liability')->where('is_header', false)->first()
@@ -1236,6 +1276,13 @@ class AccountsPayableController extends Controller
 
     private function formatInvoice(SupplierInvoice $invoice): array
     {
+        $approval = \App\Models\ApprovalWorkflowRun::query()
+            ->where('module', 'ap')
+            ->where('approvable_type', SupplierInvoice::class)
+            ->where('approvable_id', $invoice->id)
+            ->latest('id')
+            ->first();
+
         return [
             'id' => $invoice->id,
             'source_type' => $invoice->source_type ?: 'procurement',
@@ -1252,9 +1299,8 @@ class AccountsPayableController extends Controller
             'invoice_date' => $invoice->invoice_date?->toDateString(),
             'due_date' => $invoice->due_date?->toDateString(),
             'status' => $invoice->status,
-            'match_status' => $invoice->match_status,
-            'approval_status' => null,
-            'approval_progress' => null,
+            'approval_status' => $approval?->status,
+            'approval_progress' => app(\App\Services\Approval\ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
             'total_amount' => $invoice->total_amount,
             'paid_amount' => $invoice->paid_amount,
             'outstanding_amount' => round((float) $invoice->total_amount - (float) $invoice->paid_amount, 2),

@@ -122,19 +122,13 @@ class ProcurementFulfillmentTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.acceptable_for_payment', false);
 
-        $this->postJson("/api/v1/procurement/supplier-invoices/{$invoice['id']}/three-way-match")
-            ->assertOk()
-            ->assertJsonPath('data.match_status', 'mismatch');
-
         $this->putJson("/api/v1/procurement/goods-receipts/{$grn['id']}", ['acceptable_for_payment' => true])
             ->assertOk()
             ->assertJsonPath('data.acceptable_for_payment', true);
 
-        $this->postJson("/api/v1/procurement/supplier-invoices/{$invoice['id']}/three-way-match")
-            ->assertOk()
-            ->assertJsonPath('data.match_status', 'matched')
-            ->assertJsonPath('data.po_total', 3000000)
-            ->assertJsonPath('data.invoice_total', 3000000);
+        // 3-Way Match endpoint has been removed; Supplier Invoice proceeds directly to AP approval/posting
+        $threeWayMatchResponse = $this->postJson("/api/v1/procurement/supplier-invoices/{$invoice['id']}/three-way-match");
+        $this->assertTrue(in_array($threeWayMatchResponse->status(), [404, 405], true));
     }
 
     private function fixture(): array

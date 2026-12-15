@@ -103,7 +103,7 @@ class ProcurementFulfillmentController extends Controller
             ['value' => 'pr', 'title' => 'Purchase Request', 'subtitle' => 'Ajukan dan pantau permintaan pembelian.', 'endpoint' => '/v1/procurement/purchase-requests', 'columns' => [['key' => 'pr_number', 'label' => 'PR Number'], ['key' => 'request_date', 'label' => 'Date'], ['key' => 'status', 'label' => 'Status'], ['key' => 'total_amount', 'label' => 'Amount']]],
             ['value' => 'po', 'title' => 'Purchase Orders', 'subtitle' => 'Manage purchase orders created from approved purchase requests.', 'endpoint' => '/v1/procurement/purchase-orders', 'columns' => [['key' => 'po_number', 'label' => 'PO Number'], ['key' => 'po_date', 'label' => 'Date'], ['key' => 'vendor', 'label' => 'Vendor'], ['key' => 'status', 'label' => 'Status']]],
             ['value' => 'grn', 'title' => 'Goods Receipts', 'subtitle' => 'Record goods received against a purchase order.', 'endpoint' => '/v1/procurement/goods-receipts', 'columns' => [['key' => 'grn_number', 'label' => 'GRN Number'], ['key' => 'receipt_date', 'label' => 'Date'], ['key' => 'purchase_order', 'label' => 'Purchase Order'], ['key' => 'status', 'label' => 'Status']]],
-            ['value' => 'invoice', 'title' => 'Supplier Invoices', 'subtitle' => 'Manage supplier invoices and 3-way matching.', 'endpoint' => '/v1/procurement/supplier-invoices', 'columns' => [['key' => 'invoice_number', 'label' => 'Invoice Number'], ['key' => 'invoice_date', 'label' => 'Date'], ['key' => 'vendor', 'label' => 'Vendor'], ['key' => 'tax', 'label' => 'Tax'], ['key' => 'match_status', 'label' => 'Match Status'], ['key' => 'status', 'label' => 'Status']]],
+            ['value' => 'invoice', 'title' => 'Supplier Invoices', 'subtitle' => 'Manage supplier invoices and AP posting.', 'endpoint' => '/v1/procurement/supplier-invoices', 'columns' => [['key' => 'invoice_number', 'label' => 'Invoice Number'], ['key' => 'invoice_date', 'label' => 'Date'], ['key' => 'vendor', 'label' => 'Vendor'], ['key' => 'tax', 'label' => 'Tax'], ['key' => 'status', 'label' => 'Status']]],
         ]]);
     }
 
@@ -309,7 +309,7 @@ class ProcurementFulfillmentController extends Controller
                 'status' => $invoice->status,
                 'total_amount' => $invoice->total_amount,
                 'lines' => $invoice->lines,
-                'approval_progress' => null,
+                'approval_progress' => $isDirectReceipt ? null : app(ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
             ];
         }), 'meta' => $rows instanceof \Illuminate\Pagination\LengthAwarePaginator ? ['current_page' => $rows->currentPage(), 'last_page' => $rows->lastPage(), 'per_page' => $rows->perPage(), 'total' => $rows->total()] : null]);
     }
@@ -1481,111 +1481,6 @@ class ProcurementFulfillmentController extends Controller
         return response()->json(['success' => true, 'message' => 'Direct receipt/invoice berhasil dibuat dan dibayar.', 'data' => $this->formatInvoice($invoice->load(['purchaseRequest:id,pr_number', 'vendor:id,code,name', 'lines']))], Response::HTTP_CREATED);
     }
 
-    public function threeWayMatch(Request $request, SupplierInvoice $supplierInvoice): JsonResponse
-    {
-        if ($supplierInvoice->purchase_order_id) {
-            $this->ensureRelatedScope($request, SupplierInvoice::class, $supplierInvoice->id, 'created_by', 'purchaseOrder.purchaseRequest');
-        }
-        if ($supplierInvoice->status === 'posted' || $supplierInvoice->status === 'paid') {
-            throw ValidationException::withMessages(['status' => 'Invoice yang sudah diposting atau dibayar tidak dapat di-match ulang.']);
-        }
-        $supplierInvoice->load(['purchaseOrder.lines', 'purchaseOrder.purchaseRequest.lines', 'purchaseOrder.scns', 'contract.scns', 'contract.goodsReceipts.lines', 'goodsReceipt.lines', 'supplierContractNotification', 'lines']);
-
-        $invoiceTotal = round((float) ($supplierInvoice->lines->sum('total_amount') ?: $supplierInvoice->total_amount), 2);
-        $sourceTotal = 0.0;
-        $receivedTotal = 0.0;
-        $acceptable = true;
-
-        if ($supplierInvoice->purchaseOrder) {
-            $sourceTotal = round((float) $supplierInvoice->purchaseOrder->lines->sum('total_amount'), 2);
-            $isServicePo = $supplierInvoice->purchaseOrder->purchaseRequest?->lines->contains(
-                fn ($line) => in_array(strtolower((string) ($line->item_type ?: 'goods')), ['service', 'hotel'], true),
-            );
-
-            if ($isServicePo) {
-                $scn = $supplierInvoice->supplierContractNotification
-                    ?: $supplierInvoice->purchaseOrder->scns->first(fn ($item) => $item->status === 'issued');
-                $acceptable = $scn !== null && $scn->status === 'issued' && $scn->acceptable_for_payment !== false;
-                if ($acceptable) {
-                    $scnLinesTotal = collect((array) ($scn->service_lines ?? []))->sum(function ($item) {
-                        if (! is_array($item)) return 0;
-                        if (isset($item['total_amount'])) return (float) $item['total_amount'];
-                        return (float) ($item['quantity'] ?? 0) * (float) ($item['unit_price'] ?? 0);
-                    });
-                    $receivedTotal = $scnLinesTotal > 0 ? round($scnLinesTotal, 2) : $sourceTotal;
-                }
-            } else {
-                $acceptable = $supplierInvoice->goodsReceipt?->acceptable_for_payment !== false;
-                foreach ($supplierInvoice->goodsReceipt?->lines ?? [] as $line) {
-                    $poLine = $supplierInvoice->purchaseOrder->lines->firstWhere('id', $line->purchase_order_line_id);
-                    $receivedQty = (float) $line->received_quantity;
-                    if ($poLine && (float) $poLine->quantity > 0 && abs($receivedQty - (float) $poLine->quantity) < 0.0001) {
-                        $receivedTotal += round((float) $poLine->total_amount, 2);
-                    } elseif ($poLine && (float) $poLine->quantity > 0) {
-                        $receivedTotal += round((float) $poLine->total_amount * ($receivedQty / (float) $poLine->quantity), 2);
-                    } else {
-                        $receivedTotal += round($receivedQty * (float) ($poLine?->unit_price ?? 0), 2);
-                    }
-                }
-                $receivedTotal = round($receivedTotal, 2);
-            }
-        } elseif ($supplierInvoice->contract) {
-            $sourceTotal = round((float) $supplierInvoice->contract->total_value, 2);
-            if ($supplierInvoice->supplierContractNotification) {
-                $scn = $supplierInvoice->supplierContractNotification;
-                $acceptable = $scn->status === 'issued' && $scn->acceptable_for_payment !== false;
-                $receivedTotal = $acceptable ? $sourceTotal : 0.0;
-            } elseif ($supplierInvoice->goodsReceipt) {
-                $acceptable = $supplierInvoice->goodsReceipt->acceptable_for_payment !== false;
-                foreach ($supplierInvoice->goodsReceipt->lines as $line) {
-                    $lineTotal = (float) ($line->total_amount ?? ((float) $line->received_quantity * (float) ($line->unit_price ?? 0)));
-                    $receivedTotal += round($lineTotal, 2);
-                }
-                $receivedTotal = round($receivedTotal, 2);
-            } else {
-                $issuedScn = $supplierInvoice->contract->scns->first(fn ($item) => $item->status === 'issued' && $item->acceptable_for_payment !== false);
-                if ($issuedScn) {
-                    $receivedTotal = $sourceTotal;
-                } else {
-                    $contractGrns = $supplierInvoice->contract->goodsReceipts->filter(fn ($grn) => $grn->status !== 'cancelled' && $grn->acceptable_for_payment !== false);
-                    foreach ($contractGrns as $grn) {
-                        foreach ($grn->lines as $line) {
-                            $lineTotal = (float) ($line->total_amount ?? ((float) $line->received_quantity * (float) ($line->unit_price ?? 0)));
-                            $receivedTotal += round($lineTotal, 2);
-                        }
-                    }
-                    $receivedTotal = round($receivedTotal, 2);
-                }
-            }
-        }
-
-        $matchStatus = 'mismatch';
-        if ($acceptable && $sourceTotal > 0) {
-            if (abs($sourceTotal - $receivedTotal) < 0.01 && abs($sourceTotal - $invoiceTotal) < 0.01) {
-                $matchStatus = 'matched';
-            } elseif ($receivedTotal > 0 && $invoiceTotal <= $sourceTotal) {
-                $matchStatus = 'partial_match';
-            }
-        }
-
-        $supplierInvoice->update([
-            'match_status' => $matchStatus,
-            'status' => $matchStatus === 'matched' ? 'matched' : 'draft',
-        ]);
-
-        return response()->json([
-            'success' => true,
-            'message' => '3-way match selesai.',
-            'data' => [
-                'invoice_id' => $supplierInvoice->id,
-                'po_total' => $sourceTotal,
-                'grn_total' => round($receivedTotal, 2),
-                'invoice_total' => $invoiceTotal,
-                'match_status' => $matchStatus,
-            ],
-        ]);
-    }
-
     private function validateOrderLines(PurchaseOrder $purchaseOrder, array $lines, ?int $ignoreGoodsReceiptId = null): void
     {
         $lineIds = collect($lines)->pluck('purchase_order_line_id')->filter()->unique()->values();
@@ -1960,8 +1855,7 @@ class ProcurementFulfillmentController extends Controller
             'invoice_date' => $invoice->invoice_date?->toDateString(),
             'due_date' => $invoice->due_date?->toDateString(),
             'status' => $invoice->status,
-            'approval_progress' => null,
-            'match_status' => $invoice->match_status,
+            'approval_progress' => $isDirectReceipt ? null : app(ApprovalWorkflowService::class)->progressFor('ap', $invoice, request()->user()),
             'total_amount' => $invoice->total_amount,
             'lines' => $invoice->lines,
         ];

@@ -7,7 +7,9 @@ use App\Http\Controllers\Api\Asset\FixedAssetController;
 use App\Http\Controllers\Api\Budget\BudgetReallocationController;
 use App\Http\Controllers\Api\Master\AccountingPeriodController;
 use App\Http\Controllers\Api\Expense\ExpenseRequestController;
+use App\Http\Controllers\Api\Finance\AccountsPayableController;
 use App\Http\Controllers\Api\Finance\AccountsReceivableController;
+use App\Http\Controllers\Api\Procurement\AdvancedProcurementController;
 use App\Http\Controllers\Api\Procurement\ProcurementFulfillmentController;
 use App\Http\Controllers\Api\Procurement\PurchaseRequestController;
 use App\Http\Controllers\Api\Procurement\SupplierContractNotificationController;
@@ -424,10 +426,7 @@ class ApprovalCenterController extends Controller
         if (! $moduleFilter || $moduleFilter === 'ap') {
             if ($canQueryModule('ap')) {
                 $invoices = SupplierInvoice::with(['vendor'])
-                    // Draft/unmatched invoices must go through 3-way match and
-                    // submit first; listing them here makes Approve fail later.
                     ->whereIn('status', ['draft', 'unposted', 'matched'])
-                    ->whereIn('match_status', ['matched', 'partial_match'])
                     ->whereExists(function ($query) {
                         $query->select(DB::raw(1))
                             ->from('approval_workflow_runs')
@@ -684,8 +683,7 @@ class ApprovalCenterController extends Controller
         // approver assigned to its current pending level. Legacy documents
         // without a workflow remain visible only when the user carries the
         // module permission so historical processes are not hidden or leaked.
-        $sortedItems = $items->reject(fn (array $item) => in_array($item['module'] ?? '', ['cba', 'ap'], true))
-            ->filter(function (array $item) use ($moduleMap, $typeMap, $activeRuns, $allowedRuns, $isSuperAdmin, $hasModulePermission) {
+        $sortedItems = $items->filter(function (array $item) use ($moduleMap, $typeMap, $activeRuns, $allowedRuns, $isSuperAdmin, $hasModulePermission) {
             if (! isset($moduleMap[$item['module']])) return true;
             if ($isSuperAdmin) return true;
             $type = $item['entity_type'] ?? $typeMap[$item['module']];
@@ -744,7 +742,7 @@ class ApprovalCenterController extends Controller
         $user = $request->user();
         $roleSlug = strtolower((string) ($user->role?->slug ?? ''));
         $isSuperAdmin = in_array($roleSlug, ['super-admin', 'super_admin', 'superadmin'], true) || (bool) ($user->is_super_admin ?? false);
-        $query = ApprovalWorkflowRun::query()->with('actions.approvalMatrix.role')->whereNotIn('module', ['cba', 'ap'])->latest('id');
+        $query = ApprovalWorkflowRun::query()->with('actions.approvalMatrix.role')->latest('id');
         if (! $isSuperAdmin) $query->where('submitted_by', $user->id);
         $workflow = app(\App\Services\Approval\ApprovalWorkflowService::class);
         $data = $query->get()->map(function (ApprovalWorkflowRun $run) use ($workflow, $user, $isSuperAdmin) {
@@ -774,7 +772,7 @@ class ApprovalCenterController extends Controller
             'action' => ['required', 'string', 'in:approve,reject'],
             'notes' => ['nullable', 'string', 'max:500'],
             'items' => ['required', 'array', 'min:1'],
-            'items.*.module' => ['required', 'string', 'in:expense,pr,po,scn,consultant_deliverable,waiver,journal,ar,timesheet,asset,asset_disposal,tax_transaction,bank_reconciliation,settlement,period_closing,budget_reallocation,payment'],
+            'items.*.module' => ['required', 'string', 'in:expense,pr,po,cba,scn,consultant_deliverable,waiver,journal,ap,ar,timesheet,asset,asset_disposal,tax_transaction,bank_reconciliation,settlement,period_closing,budget_reallocation,payment'],
             'items.*.id' => ['required', 'integer'],
         ]);
 
@@ -807,10 +805,12 @@ class ApprovalCenterController extends Controller
         $expenseController = app(ExpenseRequestController::class);
         $prController = app(PurchaseRequestController::class);
         $fulfillmentController = app(ProcurementFulfillmentController::class);
+        $advProcurementController = app(AdvancedProcurementController::class);
         $scnController = app(SupplierContractNotificationController::class);
         $journalController = app(JournalController::class);
         $timesheetController = app(TimesheetEntryController::class);
         $assetController = app(FixedAssetController::class);
+        $apController = app(AccountsPayableController::class);
         $arController = app(AccountsReceivableController::class);
         $budgetReallocationController = app(BudgetReallocationController::class);
         $periodController = app(AccountingPeriodController::class);
@@ -858,6 +858,16 @@ class ApprovalCenterController extends Controller
                         }
                         break;
 
+                    case 'cba':
+                        $cba = ComparativeBidAnalysis::find($id);
+                        if ($cba) {
+                            if ($action === 'approve') {
+                                $advProcurementController->approveCba($request, $cba, app(\App\Services\Approval\ApprovalWorkflowService::class));
+                            }
+                            $processedCount++;
+                        }
+                        break;
+
                     case 'scn':
                     case 'consultant_deliverable':
                         $scn = SupplierContractNotification::find($id);
@@ -892,6 +902,19 @@ class ApprovalCenterController extends Controller
                                 $journalController->post($request, $journal, app(\App\Services\Approval\ApprovalWorkflowService::class));
                             } else {
                                 $journalController->reject($request, $journal, app(\App\Services\Approval\ApprovalWorkflowService::class));
+                            }
+                            $processedCount++;
+                        }
+                        break;
+
+                    case 'ap':
+                        $invoice = SupplierInvoice::find($id);
+                        if ($invoice) {
+                            if ($action === 'approve') {
+                                $apController->postInvoice($request, $invoice, app(\App\Services\Approval\ApprovalWorkflowService::class));
+                            } else {
+                                $request->merge(['notes' => $validated['notes'] ?? 'Ditolak melalui Approval Center']);
+                                $apController->rejectInvoice($request, $invoice, app(\App\Services\Approval\ApprovalWorkflowService::class));
                             }
                             $processedCount++;
                         }

@@ -49,6 +49,8 @@ class PurchaseRequestController extends Controller
         'lines.procurementItem.unitOfMeasure:id,code,name',
         'rfqs.quotations:id,rfq_id,attachment_name,attachment_path',
         'rfqs.cba:id,rfq_id,status',
+        'cbas:id,purchase_request_id,rfq_id,cba_number,status,selected_vendor_id,selected_quotation_id',
+        'cbas.quotations:id,cba_id,attachment_name,attachment_path',
         'waivers:id,purchase_request_id,status',
         'supplierInvoices:id,purchase_request_id,purchase_order_id,contract_id,invoice_number,status,match_status,total_amount',
         'purchaseOrders:id,purchase_request_id,po_number,status,approved_at',
@@ -853,25 +855,25 @@ class PurchaseRequestController extends Controller
             return 'Direct · Single Quote · PO/Contract · EBT';
         }
         if ($checklist['route'] === 'rfq_three_quotations_cba') {
-            return 'Limited Tender / Min. 3 Quotations / CBA / EBT';
+            return 'Limited Tender · Min. 3 Quotations · CBA · RFQ · EBT';
         }
         if ($checklist['route'] === 'limited_tender_three_quotations') {
             return 'Limited Tender · Min. 3 Quotations · PO/Contract · EBT';
         }
 
         return match ($purchaseRequest->procurement_route) {
-            'rfq' => match ($checklist['route']) {
-                'open_tender_cba' => 'Open Tender · Min. 5 Quotations · CBA · 5 Committee Members · EBT',
-                'rfq_five_quotations_cba' => 'Limited Tender · Min. 5 Quotations · CBA · EBT',
-                'rfq_three_quotations_cba' => 'Limited Tender · Min. 3 Quotations · CBA · EBT',
+            'cba', 'rfq' => match ($checklist['route']) {
+                'open_tender_cba' => 'Open Tender · Min. 5 Quotations · CBA (5 Committee) · RFQ · EBT',
+                'rfq_five_quotations_cba' => 'Limited Tender · Min. 5 Quotations · CBA · RFQ · EBT',
+                'rfq_three_quotations_cba' => 'Limited Tender · Min. 3 Quotations · CBA · RFQ · EBT',
                 default => 'Direct · Single Quote · PO/Contract · EBT',
             },
             'direct_po' => 'Direct PO / PO Contract · EBT',
             'direct_receipt' => 'Direct · Receipt/Invoice · Cash/EBT',
             default => match ($checklist['route']) {
-                'rfq_three_quotations_cba' => 'Limited Tender · Min. 3 Quotations · CBA · EBT',
-                'rfq_five_quotations_cba' => 'Limited Tender · Min. 5 Quotations · CBA · EBT',
-                default => 'Open Tender · Min. 5 Quotations · CBA · 5 Committee Members · EBT',
+                'rfq_three_quotations_cba' => 'Limited Tender · Min. 3 Quotations · CBA · RFQ · EBT',
+                'rfq_five_quotations_cba' => 'Limited Tender · Min. 5 Quotations · CBA · RFQ · EBT',
+                default => 'Open Tender · Min. 5 Quotations · CBA (5 Committee) · RFQ · EBT',
             },
         };
     }
@@ -930,12 +932,22 @@ class PurchaseRequestController extends Controller
             'procurement_route_label' => $this->procurementRouteLabel($purchaseRequest, $checklist),
             'rfqs' => $purchaseRequest->rfqs->map(fn ($rfq) => [
                 'id' => $rfq->id,
+                'cba_id' => $rfq->cba_id ?? $rfq->cba?->id,
                 'rfq_number' => $rfq->rfq_number,
                 'status' => $rfq->status,
                 'quotation_count' => $rfq->quotations->count(),
                 'document_count' => $rfq->quotations->whereNotNull('attachment_path')->count(),
-                'cba_id' => $rfq->cba?->id,
                 'cba_status' => $rfq->cba?->status,
+            ])->values(),
+            'cbas' => $purchaseRequest->cbas->map(fn ($cba) => [
+                'id' => $cba->id,
+                'rfq_id' => $cba->rfq_id,
+                'cba_number' => $cba->cba_number,
+                'status' => $cba->status,
+                'selected_vendor_id' => $cba->selected_vendor_id,
+                'selected_quotation_id' => $cba->selected_quotation_id,
+                'quotation_count' => $cba->quotations->count(),
+                'document_count' => $cba->quotations->whereNotNull('attachment_path')->count(),
             ])->values(),
             'purchase_orders' => $purchaseRequest->purchaseOrders->map(fn ($po) => [
                 'id' => $po->id,
