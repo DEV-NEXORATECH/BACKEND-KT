@@ -76,6 +76,7 @@ class ClientExpenseMasterSeeder extends Seeder
             ['code' => 'EXP-CONSUMPTION', 'name' => 'Consumption', 'coa' => '5200', 'requires_receipt' => true],
             ['code' => 'EXP-HONORARIUM', 'name' => 'Honorarium', 'coa' => '5100', 'requires_receipt' => true],
             ['code' => 'EXP-ADMIN', 'name' => 'Admin', 'coa' => '5400', 'requires_receipt' => true],
+            ['code' => 'EXP-TAX', 'name' => 'Pajak', 'coa' => '5400', 'requires_receipt' => true],
         ];
 
         foreach ($categories as $row) {
