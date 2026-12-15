@@ -152,7 +152,7 @@ class ExpensePwaReferenceApiTest extends TestCase
             ->assertOk()
             ->json('data');
 
-        $this->assertCount(6, $categories);
+        $this->assertCount(7, $categories);
         $this->assertEqualsCanonicalizing([
             'Supplies',
             'Local transportation and Airfare',
@@ -160,6 +160,7 @@ class ExpensePwaReferenceApiTest extends TestCase
             'Consumption',
             'Honorarium',
             'Admin',
+            'Pajak',
         ], collect($categories)->pluck('name')->all());
     }
 }
