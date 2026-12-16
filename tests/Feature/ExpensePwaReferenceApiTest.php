@@ -163,4 +163,93 @@ class ExpensePwaReferenceApiTest extends TestCase
             'Pajak',
         ], collect($categories)->pluck('name')->all());
     }
+
+    public function test_next_document_number_skips_soft_deleted_request_numbers(): void
+    {
+        $user = $this->createRequester();
+        $coa = ChartOfAccount::create([
+            'code' => '5200',
+            'name' => 'Direct Activity',
+            'account_type' => 'expense',
+            'normal_balance' => 'debit',
+            'level' => 2,
+            'is_header' => false,
+            'is_active' => true,
+        ]);
+        $bcat = BudgetCategory::create(['code' => 'BCAT', 'name' => 'Program', 'is_active' => true]);
+        $budgetLine = BudgetLine::create([
+            'budget_category_id' => $bcat->id,
+            'line_code' => 'BL-002',
+            'description' => 'Operational',
+            'total_amount' => 5000000,
+            'gl_account_id' => $coa->id,
+            'is_active' => true,
+        ]);
+        $category = ExpenseCategory::create([
+            'code' => 'EXP-SUPPLIES',
+            'name' => 'Supplies',
+            'default_gl_account_id' => $coa->id,
+            'is_active' => true,
+        ]);
+
+        $parent = $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/expenses/requests', [
+                'expense_type' => 'cash_advance',
+                'request_date' => '2026-12-16',
+                'activity_start_date' => '2026-12-17',
+                'activity_end_date' => '2026-12-18',
+                'currency_code' => 'IDR',
+                'description' => 'Parent CA',
+                'lines' => [[
+                    'expense_category_id' => $category->id,
+                    'budget_line_id' => $budgetLine->id,
+                    'description' => 'CA line',
+                    'quantity' => 1,
+                    'unit' => 'paket',
+                    'frequency' => 1,
+                    'unit_price' => 1000000,
+                    'amount' => 1000000,
+                ]],
+            ])
+            ->assertCreated();
+
+        $draftToDelete = $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/expenses/requests', [
+                'expense_type' => 'reimbursement',
+                'request_date' => '2026-12-16',
+                'currency_code' => 'IDR',
+                'description' => 'Draft to delete',
+                'lines' => [[
+                    'expense_category_id' => $category->id,
+                    'budget_line_id' => $budgetLine->id,
+                    'description' => 'Temp line',
+                    'amount' => 50000,
+                ]],
+            ])
+            ->assertCreated();
+
+        \App\Models\Expense\ExpenseRequest::query()->findOrFail($draftToDelete->json('data.id'))->delete();
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/expenses/requests', [
+                'expense_type' => 'settlement_advance',
+                'parent_expense_request_id' => $parent->json('data.id'),
+                'request_date' => '2026-12-16',
+                'currency_code' => 'IDR',
+                'description' => 'Settlement after soft delete',
+                'lines' => [[
+                    'expense_category_id' => $category->id,
+                    'budget_line_id' => $budgetLine->id,
+                    'description' => 'Settlement line',
+                    'quantity' => 1,
+                    'unit' => 'paket',
+                    'frequency' => 1,
+                    'unit_price' => 100000,
+                    'amount' => 100000,
+                    'gl_account_id' => $coa->id,
+                ]],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.request_number', 'REQ-2026-000003');
+    }
 }

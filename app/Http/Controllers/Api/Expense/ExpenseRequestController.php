@@ -1222,7 +1222,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
         $year = $verifiedAt->format('Y');
         $month = $verifiedAt->format('m');
         $prefix = "CDV-{$grantCode}-{$year}-{$month}-";
-        $last = ExpenseRequest::withoutGlobalScope('fiscal_year_context')->where(function ($query) use ($prefix) {
+        $last = ExpenseRequest::withoutGlobalScope('fiscal_year_context')->withTrashed()->where(function ($query) use ($prefix) {
             $query->where('cdv_number', 'like', $prefix.'%')->orWhere('voucher_number', 'like', $prefix.'%');
         })->lockForUpdate()->get(['cdv_number', 'voucher_number'])->flatMap(fn ($row) => [$row->cdv_number, $row->voucher_number])->filter()->map(fn ($value) => (int) substr((string) $value, -3))->max() ?? 0;
         $number = $prefix.str_pad((string) ($last + 1), 3, '0', STR_PAD_LEFT);
@@ -1337,6 +1337,7 @@ app(ApprovalWorkflowService::class)->reject('expense', $expenseRequest, $request
             : now()->year;
         $numberPrefix = "REQ-{$year}-";
         $lastSequence = ExpenseRequest::withoutGlobalScope('fiscal_year_context')
+            ->withTrashed()
             ->where('request_number', 'like', $numberPrefix.'%')
             ->lockForUpdate()
             ->pluck('request_number')
