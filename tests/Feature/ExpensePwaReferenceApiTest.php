@@ -230,13 +230,14 @@ class ExpensePwaReferenceApiTest extends TestCase
 
         \App\Models\Expense\ExpenseRequest::query()->findOrFail($draftToDelete->json('data.id'))->delete();
 
-        $this->actingAs($user, 'sanctum')
+        $settlement = $this->actingAs($user, 'sanctum')
             ->postJson('/api/v1/expenses/requests', [
                 'expense_type' => 'settlement_advance',
                 'parent_expense_request_id' => $parent->json('data.id'),
                 'request_date' => '2026-12-16',
                 'currency_code' => 'IDR',
                 'description' => 'Settlement after soft delete',
+                'attachments' => ['nota.pdf'],
                 'lines' => [[
                     'expense_category_id' => $category->id,
                     'budget_line_id' => $budgetLine->id,
@@ -251,5 +252,13 @@ class ExpensePwaReferenceApiTest extends TestCase
             ])
             ->assertCreated()
             ->assertJsonPath('data.request_number', 'REQ-2026-000003');
+
+        $submitPermission = Permission::firstOrCreate(['slug' => 'expense.submit'], ['name' => 'Submit Expense', 'module' => 'expense']);
+        $user->role->permissions()->syncWithoutDetaching([$submitPermission->id]);
+
+        $this->actingAs($user->fresh(), 'sanctum')
+            ->postJson('/api/v1/expenses/requests/'.$settlement->json('data.id').'/submit')
+            ->assertOk()
+            ->assertJsonPath('data.status', 'submitted');
     }
 }

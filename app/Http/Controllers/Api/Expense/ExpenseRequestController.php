@@ -411,6 +411,7 @@ class ExpenseRequestController extends Controller
             'activity_start_date' => $expenseRequest->activity_start_date?->toDateString(),
             'activity_end_date' => $expenseRequest->activity_end_date?->toDateString(),
             'settlement_due_date' => $expenseRequest->settlement_due_date?->toDateString(),
+            'parent_expense_request_id' => $expenseRequest->parent_expense_request_id,
             'category_mismatch_reason' => $expenseRequest->category_mismatch_reason,
             'funding_mode' => $expenseRequest->funding_mode,
             'funding_allocations' => $expenseRequest->fundings->map(fn ($funding) => [
