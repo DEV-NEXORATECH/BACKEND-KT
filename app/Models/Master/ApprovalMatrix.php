@@ -27,6 +27,8 @@ class ApprovalMatrix extends Model
         'project_id',
         'donor_id',
         'department_id',
+        'scope_type',
+        'approval_mode',
         'approver_title',
         'is_conditional_project_manager',
         'description',

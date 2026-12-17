@@ -25,6 +25,8 @@ class StoreApprovalMatrixRequest extends FormRequest
             'project_id' => 'nullable|integer|exists:projects,id',
             'donor_id' => 'nullable|integer|exists:donors,id',
             'department_id' => 'nullable|integer|exists:departments,id',
+            'scope_type' => 'nullable|string|in:any,project,internal',
+            'approval_mode' => 'nullable|string|in:all,any',
             'approver_title' => 'nullable|string|max:100',
             'is_conditional_project_manager' => 'boolean',
             'description' => 'nullable|string',

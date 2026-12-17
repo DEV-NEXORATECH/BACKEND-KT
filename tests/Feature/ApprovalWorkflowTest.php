@@ -114,6 +114,138 @@ class ApprovalWorkflowTest extends TestCase
         $this->assertSame(['current', 'upcoming'], collect($detailProgress['configured_steps'])->pluck('status')->all());
     }
 
+    public function test_expense_sod_scopes_limits_and_any_one_budget_holder_mode(): void
+    {
+        $requesterRole = $this->role('Staff Requester', ['expense.submit']);
+        $bhRole = $this->role('Budget Holder', ['expense.approve', 'expenses-approvals.view']);
+        $foRole = $this->role('Finance Officer', ['expense.approve', 'expense.verify']);
+        $fmRole = $this->role('Finance Manager', ['expense.approve']);
+        $boardRole = $this->role('Board of Executives', ['expense.approve', 'expenses-approvals.view']);
+
+        $requester = User::factory()->create(['name' => 'Staff A', 'role_id' => $requesterRole->id]);
+        $abil = User::factory()->create(['name' => 'Abil Ahmad Akbar', 'email' => 'abil.akbar@kaoemtelapak.org', 'role_id' => $bhRole->id]);
+        $denny = User::factory()->create(['name' => 'Denny Bhatara', 'email' => 'denny.bhatara@kaoemtelapak.org', 'role_id' => $bhRole->id]);
+        $sandika = User::factory()->create(['name' => 'Sandika', 'email' => 'sandika@kaoemtelapak.org', 'role_id' => $boardRole->id]);
+        $megumi = User::factory()->create(['name' => 'Sarah Megumi', 'email' => 'sarah.megumi@kaoemtelapak.org', 'role_id' => $bhRole->id]);
+        $winda = User::factory()->create(['name' => 'Winda Apriyani', 'email' => 'winda.apriani@kaoemtelapak.org', 'role_id' => $foRole->id]);
+        $syaifani = User::factory()->create(['name' => 'Syaifani Auliana Havid', 'email' => 'syaifani.havid@kaoemtelapak.org', 'role_id' => $fmRole->id]);
+
+        \App\Models\Master\FiscalYear::updateOrCreate(['year' => 2026], [
+            'name' => 'Fiscal Year 2026',
+            'calendar_code' => 'JAN-DEC',
+            'start_month' => 1,
+            'start_date' => '2026-01-01',
+            'end_date' => '2026-12-31',
+            'status' => 'open',
+            'is_active' => true,
+        ]);
+
+        $this->seed(\Database\Seeders\ExpenseApprovalChainSeeder::class);
+
+        // Seeded SoD matrices must remain global (fiscal_year_id = null) even when an active fiscal year exists.
+        $this->assertSame(
+            0,
+            ApprovalMatrix::withoutGlobalScope('fiscal_year_context')->where('module', 'expense')->whereNotNull('fiscal_year_id')->count()
+        );
+
+        $workflow = app(ApprovalWorkflowService::class);
+        $l1Names = function (?int $projectId, float $amount) use ($workflow, $requester): array {
+            $exp = new ExpenseRequest(['requester_id' => $requester->id, 'project_id' => $projectId]);
+            $preview = $workflow->previewFor('expense', $exp, $amount, $requester);
+            $steps = collect($preview['configured_steps']);
+            // Always 3 stages max (no Level 4)
+            $this->assertSame([1, 2, 3], $steps->pluck('level')->unique()->values()->all());
+            return $steps->where('level', 1)->pluck('approver_name')->values()->all();
+        };
+
+        // 1. Project small (50M) -> Abil, Denny, Sandika, Megumi
+        $this->assertSame(['Abil Ahmad Akbar', 'Denny Bhatara', 'Sandika', 'Sarah Megumi'], $l1Names(1, 50_000_000));
+        // 2. Project 200M (> 178M) -> Denny, Sandika, Megumi (Abil excluded)
+        $this->assertSame(['Denny Bhatara', 'Sandika', 'Sarah Megumi'], $l1Names(1, 200_000_000));
+        // 3. Internal KT 100M (no project) -> Denny, Sandika, Megumi (Abil excluded: project-only)
+        $this->assertSame(['Denny Bhatara', 'Sandika', 'Sarah Megumi'], $l1Names(null, 100_000_000));
+        // 4. Above 267M (300M) -> Sandika, Megumi only
+        $this->assertSame(['Sandika', 'Sarah Megumi'], $l1Names(1, 300_000_000));
+
+        // 5. End-to-end "any" mode: 1 Budget Holder (Denny) approves -> siblings skipped -> directly to Winda -> Syaifani
+        $expense = ExpenseRequest::create([
+            'request_number' => 'EXP-SOD-001',
+            'requester_id' => $requester->id,
+            'project_id' => null,
+            'expense_type' => 'reimbursement',
+            'request_date' => '2026-12-17',
+            'description' => 'Internal KT 100M test',
+            'attachments' => ['nota.pdf'],
+            'total_amount' => 100_000_000,
+            'status' => 'draft',
+        ]);
+
+        $workflow->start('expense', $expense, 100_000_000, $requester->id);
+        $expense->update(['status' => 'submitted']);
+
+        // Abil cannot approve internal KT expense
+        $this->assertFalse($workflow->progressFor('expense', $expense, $abil)['can_approve']);
+        // Denny, Sandika, Megumi can all approve Level 1
+        $dennyProgress = $workflow->progressFor('expense', $expense, $denny);
+        $this->assertTrue($dennyProgress['can_approve']);
+        $this->assertSame('Budget Holder (salah satu)', $dennyProgress['current_stage']);
+        $this->assertSame(3, $dennyProgress['total_count']);
+        $this->assertTrue($workflow->progressFor('expense', $expense, $sandika)['can_approve']);
+        $this->assertTrue($workflow->progressFor('expense', $expense, $megumi)['can_approve']);
+
+        // Denny approves Level 1 -> immediately advances to Level 2 (Winda)
+        $res1 = $workflow->approve('expense', $expense, $denny, 'Approved by PoM');
+        $this->assertFalse($res1['completed']);
+        $this->assertSame(2, $res1['next_level']);
+
+        $run = ApprovalWorkflowRun::query()->where('approvable_id', $expense->id)->firstOrFail();
+        $this->assertSame(2, $run->actions()->where('level', 1)->where('status', 'skipped')->count());
+        $this->assertSame(1, $run->actions()->where('level', 1)->where('status', 'approved')->count());
+
+        // Winda approves Level 2 -> advances to Level 3 (Syaifani)
+        $res2 = $workflow->approve('expense', $expense, $winda, 'OK Finance');
+        $this->assertFalse($res2['completed']);
+        $this->assertSame(3, $res2['next_level']);
+
+        // Syaifani approves Level 3 -> completed
+        $res3 = $workflow->approve('expense', $expense, $syaifani, 'Approved FM');
+        $this->assertTrue($res3['completed']);
+        $this->assertSame('approved', $run->fresh()->status);
+    }
+
+    public function test_default_all_mode_still_requires_every_approver_at_same_level(): void
+    {
+        ApprovalMatrix::query()->delete();
+        $role = $this->role('Dual Approver', ['expense.approve']);
+        $requester = User::factory()->create(['role_id' => $role->id]);
+        $approverA = User::factory()->create(['name' => 'Approver A', 'role_id' => $role->id]);
+        $approverB = User::factory()->create(['name' => 'Approver B', 'role_id' => $role->id]);
+
+        ApprovalMatrix::create(['module' => 'po', 'level' => 1, 'min_amount' => 0, 'user_id' => $approverA->id, 'approval_mode' => 'all', 'is_active' => true]);
+        ApprovalMatrix::create(['module' => 'po', 'level' => 1, 'min_amount' => 0, 'user_id' => $approverB->id, 'approval_mode' => 'all', 'is_active' => true]);
+
+        $doc = ExpenseRequest::create([
+            'request_number' => 'EXP-ALL-001',
+            'requester_id' => $requester->id,
+            'expense_type' => 'reimbursement',
+            'request_date' => '2026-12-17',
+            'description' => 'Regression all mode',
+            'attachments' => ['nota.pdf'],
+            'total_amount' => 1000,
+            'status' => 'submitted',
+        ]);
+
+        $workflow = app(ApprovalWorkflowService::class);
+        $workflow->start('po', $doc, 1000, $requester->id);
+
+        $first = $workflow->approve('po', $doc, $approverA, 'First');
+        $this->assertFalse($first['completed']);
+        $this->assertSame(1, $first['next_level']);
+
+        $second = $workflow->approve('po', $doc, $approverB, 'Second');
+        $this->assertTrue($second['completed']);
+    }
+
     private function role(string $name, array $permissions): Role
     {
         $role = Role::firstOrCreate(['slug' => str($name)->slug()->toString()], ['name' => $name]);

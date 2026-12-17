@@ -30,7 +30,14 @@ class ApprovalMatrixResource extends JsonResource
             ? $this->user->hasPermission('accounting.journal.post')
             : null;
 
+        $scopeType = $this->scope_type ?: 'any';
+        $approvalMode = $this->approval_mode ?: 'all';
         $scopeParts = [];
+        if ($scopeType === 'project') {
+            $scopeParts[] = 'Project Only';
+        } elseif ($scopeType === 'internal') {
+            $scopeParts[] = 'Internal KT Only';
+        }
         if ($this->project) {
             $scopeParts[] = 'Project: ' . ($this->project->code ?: $this->project->name);
         }
@@ -77,6 +84,8 @@ class ApprovalMatrixResource extends JsonResource
             'donor_name' => $this->donor?->name,
             'department_id' => $this->department_id,
             'department_name' => $this->department?->name,
+            'scope_type' => $scopeType,
+            'approval_mode' => $approvalMode,
             'scope_display' => $scopeDisplay,
             'is_conditional_project_manager' => (bool) $this->is_conditional_project_manager,
             'description' => $this->description,

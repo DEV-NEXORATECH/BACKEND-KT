@@ -115,15 +115,14 @@ class ApprovalWorkflowService
         $matrices = $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy, ! $includeAllConfiguredSteps);
         $eligibleMatrices = $this->eligibleMatricesFor($module, $entity, $amount, $submittedBy);
         $firstMatrix = $matrices->first();
+        $firstLevelRows = $firstMatrix ? $matrices->where('level', $firstMatrix->level) : collect();
 
         return [
             'status' => 'not_started',
             'requires_approval' => $eligibleMatrices->isNotEmpty(),
-            'configured_stages_count' => $matrices->count(),
-            'configured_stage' => $firstMatrix
-                ? ($firstMatrix->approver_title ?: ($firstMatrix->role?->name ?: 'Approval Level '.$firstMatrix->level))
-                : null,
-            'configured_approvers' => $firstMatrix ? $this->approversFor($firstMatrix, $entity, $module) : [],
+            'configured_stages_count' => $this->stageCountFor($matrices),
+            'configured_stage' => $this->stageLabelFor($firstLevelRows),
+            'configured_approvers' => $firstLevelRows->flatMap(fn ($m) => $this->approversFor($m, $entity, $module))->unique('user_id')->values()->all(),
             'configured_steps' => $this->approvalChainSteps($matrices, $entity, $module),
         ];
     }
@@ -153,6 +152,18 @@ class ApprovalWorkflowService
             $action->update(['status' => 'approved', 'action_by' => $user->id, 'action_at' => now(), 'notes' => $notes]);
             $this->closeApprovalNotification($run, $user->id, (int) $run->current_level);
             $this->recordEvent($run, 'approved', $run->current_level, $run->current_level, $user->id, $notes);
+
+            if (($action->approvalMatrix?->approval_mode ?? 'all') === 'any') {
+                $run->actions()
+                    ->where('level', $run->current_level)
+                    ->where('status', 'pending')
+                    ->where('id', '!=', $action->id)
+                    ->update([
+                        'status' => 'skipped',
+                        'notes' => 'Disetujui oleh '.$user->name,
+                    ]);
+                $this->closeLevelApprovalNotifications($run, (int) $run->current_level);
+            }
 
             if ($run->actions()->where('level', $run->current_level)->where('status', 'pending')->exists()) {
                 return ['managed' => true, 'completed' => false, 'next_level' => $run->current_level];
@@ -195,6 +206,16 @@ class ApprovalWorkflowService
             if (! $asReviewer && ! $action) throw ValidationException::withMessages(['approval' => 'You are not the approver for the current approval stage.']);
             if ($action) {
                 $action->update(['status' => 'rejected', 'action_by' => $user->id, 'action_at' => now(), 'notes' => $notes]);
+                if (($action->approvalMatrix?->approval_mode ?? 'all') === 'any') {
+                    $run->actions()
+                        ->where('level', $run->current_level)
+                        ->where('status', 'pending')
+                        ->where('id', '!=', $action->id)
+                        ->update([
+                            'status' => 'skipped',
+                            'notes' => 'Ditolak oleh '.$user->name,
+                        ]);
+                }
             }
             $run->update(['status' => 'rejected', 'completed_at' => now()]);
             $this->closeAllApprovalNotifications($run);
@@ -305,6 +326,8 @@ class ApprovalWorkflowService
             $run->actions()->where('level', $targetLevel)->update(['status' => 'pending', 'action_by' => null, 'action_at' => null, 'notes' => 'Returned for revision: '.$notes]);
             $run->actions()->where('level', '>', $targetLevel)->update(['status' => 'queued', 'action_by' => null, 'action_at' => null]);
             $run->update(['status' => 'in_progress', 'current_level' => $targetLevel, 'completed_at' => null]);
+            $this->skipRequesterActions($run->fresh('actions'), $entity);
+            $run = $run->fresh('actions');
             if ($entity->getAttribute('status')) $entity->forceFill(['status' => 'returned_for_revision'])->save();
             $this->recordEvent($run, 'returned_for_revision', $fromLevel, $targetLevel, $user->id, $notes, [
                 'reason' => $notes,
@@ -422,6 +445,18 @@ class ApprovalWorkflowService
             ->update(['read_at' => now()]);
     }
 
+    private function closeLevelApprovalNotifications(ApprovalWorkflowRun $run, int $level): void
+    {
+        $newActionUrl = $this->approvalActionUrl($run->module, (int) $run->approvable_id, $level);
+        $legacyActionUrl = '/expenses-approvals'.$newActionUrl;
+
+        Notification::query()
+            ->where('type', 'approval')
+            ->whereIn('action_url', [$newActionUrl, $legacyActionUrl])
+            ->whereNull('read_at')
+            ->update(['read_at' => now()]);
+    }
+
     private function closeAllApprovalNotifications(ApprovalWorkflowRun $run): void
     {
         $newPattern = '/approvals?module='.rawurlencode($run->module).'&id='.(int) $run->approvable_id.'&level=%';
@@ -490,12 +525,13 @@ class ApprovalWorkflowService
                 : $eligibleMatrices;
             $requiresApproval = $eligibleMatrices->isNotEmpty();
             $firstMatrix = $previewMatrices->first();
-            $configuredStage = $firstMatrix
-                ? ($firstMatrix->approver_title ?: ($firstMatrix->role?->name ?: 'Approval Level '.$firstMatrix->level))
-                : null;
-            $configuredApprovers = $firstMatrix
-                ? $this->approversFor($firstMatrix, $entity, $module)
-                : [];
+            $firstLevelRows = $firstMatrix ? $previewMatrices->where('level', $firstMatrix->level) : collect();
+            $configuredStage = $this->stageLabelFor($firstLevelRows);
+            $configuredApprovers = $firstLevelRows
+                ->flatMap(fn ($m) => $this->approversFor($m, $entity, $module))
+                ->unique('user_id')
+                ->values()
+                ->all();
             $configuredSteps = $this->approvalChainSteps($previewMatrices, $entity, $module);
 
             return [
@@ -515,7 +551,7 @@ class ApprovalWorkflowService
                 'can_post_reason' => $requiresApproval ? 'approval_pending' : null,
                 'needs_approver_assignment' => false,
                 'requires_approval' => $requiresApproval,
-                'configured_stages_count' => $previewMatrices->count(),
+                'configured_stages_count' => $this->stageCountFor($previewMatrices),
                 'configured_stage' => $configuredStage,
                 'configured_approvers' => $configuredApprovers,
                 'configured_steps' => $configuredSteps,
@@ -555,6 +591,9 @@ class ApprovalWorkflowService
                 'level' => (int)$action->level,
                 'label' => $action->approvalMatrix?->approver_title ?: 'Approval Level '.$action->level,
                 'status' => $action->status,
+                'approval_mode' => $action->approvalMatrix?->approval_mode ?: 'all',
+                'scope_type' => $action->approvalMatrix?->scope_type ?: 'any',
+                'notes' => $action->notes,
                 'user_id' => $action->user_id,
                 'employee_id' => $action->employee_id,
                 'role_id' => $action->role_id,
@@ -606,9 +645,9 @@ class ApprovalWorkflowService
             'status' => $run?->status ?? 'not_started',
             'document_status' => $entity->getAttribute('status'),
             'current_level' => $active->isNotEmpty() ? (int)$run->current_level : null,
-            'current_stage' => $active->first()?->approvalMatrix?->approver_title ?: ($active->isNotEmpty() ? 'Approval Level '.$run->current_level : null),
+            'current_stage' => $active->isNotEmpty() ? $this->stageLabelFor($active, (int)$run->current_level) : null,
             'completed_count' => $actions->where('status', 'approved')->count(),
-            'total_count' => $actions->count(),
+            'total_count' => $this->stageCountFor($actions),
             'can_approve' => (bool)$canApprove,
             'can_post' => (bool)$canPost,
             'unavailable_reason' => $reason,
@@ -689,6 +728,9 @@ class ApprovalWorkflowService
                 'level' => (int) $row->level,
                 'label' => $matrix?->approver_title ?: ($matrix?->role?->name ?: 'Approval Level '.$row->level),
                 'status' => $status,
+                'approval_mode' => $matrix?->approval_mode ?: 'all',
+                'scope_type' => $matrix?->scope_type ?: 'any',
+                'notes' => $isAction ? $row->notes : null,
                 'approvers' => $approvers,
                 'approver_name' => $isAction
                     ? ($row->actionBy?->name ?: (count($approvers) === 1 ? $approvers[0]['name'] : null))
@@ -901,7 +943,8 @@ class ApprovalWorkflowService
         // lower level must then be completed in sequence before that level.
         // Example: a 120m transaction matches level 4 and therefore runs
         // levels 1, 2, 3, and 4 instead of jumping directly to level 4.
-        $scopeMatrix = function ($query) use ($module, $fiscalYearId, $entity) {
+        $hasProject = count($this->dimensionIds($entity, 'project_id')) === 1;
+        $scopeMatrix = function ($query) use ($module, $fiscalYearId, $entity, $hasProject) {
             $query->where('module', $module)->where('is_active', true)
                 ->where(function ($scope) use ($fiscalYearId) {
                 // A transaction without a fiscal year may only use global matrices.
@@ -911,7 +954,10 @@ class ApprovalWorkflowService
                     $scope->orWhere('fiscal_year_id', $fiscalYearId);
                 }
                 })
-                ->where(fn ($q) => $q->whereNull('project_id')->orWhere('project_id', (count($this->dimensionIds($entity, 'project_id')) === 1 ? $this->dimensionIds($entity, 'project_id')[0] : null)))
+                ->where(fn ($q) => $q->whereNull('scope_type')
+                    ->orWhere('scope_type', 'any')
+                    ->orWhere('scope_type', $hasProject ? 'project' : 'internal'))
+                ->where(fn ($q) => $q->whereNull('project_id')->orWhere('project_id', ($hasProject ? $this->dimensionIds($entity, 'project_id')[0] : null)))
                 ->where(fn ($q) => $q->whereNull('donor_id')->orWhere('donor_id', (count($this->dimensionIds($entity, 'donor_id')) === 1 ? $this->dimensionIds($entity, 'donor_id')[0] : null)))
                 ->where(fn ($q) => $q->whereNull('department_id')->orWhere('department_id', (count($this->dimensionIds($entity, 'department_id')) === 1 ? $this->dimensionIds($entity, 'department_id')[0] : null)));
             return $query;
@@ -1055,17 +1101,25 @@ class ApprovalWorkflowService
 
         $run->loadMissing('actions.approvalMatrix');
         while (true) {
-            $current = $run->actions->first(fn ($action) => (int) $action->level === (int) $run->current_level && $action->status === 'pending');
-            $isRequesterAction = $requester
-                ? $this->matrixBelongsToUser($current, $requester)
-                : ($current?->employee_id && (int) $current->employee_id === (int) $requesterEmployeeId);
-            if (! $current || ! $isRequesterAction) return;
+            $current = $run->actions->first(function ($action) use ($run, $requester, $requesterEmployeeId) {
+                if ((int) $action->level !== (int) $run->current_level || $action->status !== 'pending') {
+                    return false;
+                }
+                return $requester
+                    ? $this->matrixBelongsToUser($action, $requester)
+                    : ($action->employee_id && (int) $action->employee_id === (int) $requesterEmployeeId);
+            });
+            if (! $current) return;
 
             $level = (int) $current->level;
             $current->update([
                 'status' => 'skipped',
                 'notes' => 'Skipped: requester cannot approve their own document.',
             ]);
+            if ($run->actions()->where('level', $level)->where('status', 'pending')->exists()) {
+                $run->refresh()->load('actions.approvalMatrix');
+                continue;
+            }
             $nextLevel = $run->actions->where('level', '>', $level)->where('status', 'queued')->min('level');
             if ($nextLevel) {
                 $run->actions()->where('level', $nextLevel)->where('status', 'queued')->update(['status' => 'pending']);
@@ -1125,6 +1179,36 @@ class ApprovalWorkflowService
             ->all();
 
         return array_values(array_unique(array_merge($assignedIds, $actedIds)));
+    }
+
+    private function stageCountFor($rows): int
+    {
+        return (int) collect($rows)->groupBy('level')->sum(function ($group) {
+            $hasAny = $group->contains(function ($row) {
+                $matrix = $row instanceof ApprovalWorkflowAction ? $row->approvalMatrix : $row;
+                return ($matrix?->approval_mode ?? 'all') === 'any';
+            });
+            return $hasAny ? 1 : $group->count();
+        });
+    }
+
+    private function stageLabelFor($rows, ?int $level = null): ?string
+    {
+        $collection = collect($rows);
+        if ($collection->isEmpty()) return null;
+        $first = $collection->first();
+        $resolvedLevel = $level ?? (int) ($first->level ?? 1);
+        $firstMatrix = $first instanceof ApprovalWorkflowAction ? $first->approvalMatrix : $first;
+        $isAnyGroup = $collection->count() > 1 && $collection->contains(function ($row) {
+            $matrix = $row instanceof ApprovalWorkflowAction ? $row->approvalMatrix : $row;
+            return ($matrix?->approval_mode ?? 'all') === 'any';
+        });
+        if ($isAnyGroup) {
+            return $resolvedLevel === 1
+                ? 'Budget Holder (salah satu)'
+                : 'Approval Level '.$resolvedLevel.' (salah satu)';
+        }
+        return $firstMatrix?->approver_title ?: ($firstMatrix?->role?->name ?: 'Approval Level '.$resolvedLevel);
     }
 
     private function isSuperAdmin(User $user): bool

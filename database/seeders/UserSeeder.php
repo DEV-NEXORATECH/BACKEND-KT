@@ -98,7 +98,13 @@ class UserSeeder extends Seeder
                 'name' => 'Sarah Megumi',
                 'email' => 'sarah.megumi@kaoemtelapak.org',
                 'password' => 'S3mpur#05',
-                'role_slug' => 'budget-holder-project-manager', // Peran Akses: Manager Comms
+                'role_slug' => 'budget-holder-project-manager', // Peran Akses: Manager Comms & Board of Executives
+            ],
+            [
+                'name' => 'Sandika',
+                'email' => 'sandika@kaoemtelapak.org',
+                'password' => 'password123',
+                'role_slug' => 'board-director', // Peran Akses: Board of Executives
             ],
             [
                 'name' => 'Senior Campaigner (TBC)',

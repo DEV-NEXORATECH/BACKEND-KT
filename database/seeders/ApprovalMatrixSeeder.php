@@ -150,60 +150,7 @@ class ApprovalMatrixSeeder extends Seeder
             }
         }
 
-        // Expense delegation limits are separate from the normal module
-        // thresholds. Abil is a project-only budget holder up to USD 10,000;
-        // Denny covers amounts above that limit, including entity/internal KT
-        // budgets, and the Board is added above USD 15,000.
-        $this->seedExpenseDelegationMatrix($years, $roles, $approvers);
-    }
-
-    private function seedExpenseDelegationMatrix($years, array $roles, $approvers): void
-    {
-        $budgetHolder = Role::firstOrCreate(['slug' => 'budget-holder'], ['name' => 'Budget Holder']);
-        $board = Role::firstOrCreate(['slug' => 'board-director'], ['name' => 'Board of Executives']);
-
-        $abil = $approvers->get('abil');
-        $denny = $approvers->get('denny');
-        $financeOfficer = $approvers->get('winda');
-        $financeManager = $approvers->get('syaifani');
-        $rows = [
-            [1, 0, 178000000, $budgetHolder, $abil, 'Project Budget Holder (Abil Ahmad Akbar)', 'Project expenses up to USD 10,000 / IDR 178,000,000.'],
-            [1, 178000000.01, null, $budgetHolder, $denny, 'Program Manager & Operational (Denny Bhatara)', 'Project expenses above USD 10,000; Denny remains the budget holder for higher project values.'],
-            [2, 0, null, $roles['finance_officer'], $financeOfficer, 'Finance Officer', 'Finance review is required after the Budget Holder stage.'],
-            [3, 0, null, $roles['finance'], $financeManager, 'Finance Manager', 'Finance Manager verification is required before completion.'],
-            [4, 267000000.01, null, $board, null, 'Board of Executives', 'Expenses above USD 15,000 / IDR 267,000,000 require Board approval.'],
-        ];
-
-        foreach ($years as $fiscalYearId) {
-            foreach ($rows as [$level, $min, $max, $role, $user, $title, $description]) {
-                $matrixKey = [
-                    'fiscal_year_id' => $fiscalYearId,
-                    'module' => 'expense',
-                    'level' => $level,
-                    'project_id' => null,
-                    'donor_id' => null,
-                    'department_id' => null,
-                ];
-                $matrix = ApprovalMatrix::withoutGlobalScope('fiscal_year_context')->where($matrixKey)->first()
-                    ?: ApprovalMatrix::withoutGlobalScope('fiscal_year_context')->withTrashed()->where($matrixKey)->latest('id')->first()
-                    ?: new ApprovalMatrix($matrixKey);
-                $matrix->fill([
-                    'fiscal_year_id' => $fiscalYearId,
-                    'module' => 'expense',
-                    'level' => $level,
-                    'min_amount' => $min,
-                    'max_amount' => $max,
-                    'role_id' => $role->id,
-                    'user_id' => $user?->id,
-                    'employee_id' => $user?->employee_id,
-                    'approver_title' => $title,
-                    'is_conditional_project_manager' => $level === 1,
-                    'description' => $description,
-                    'is_active' => true,
-                ]);
-                $matrix->save();
-                if ($matrix->trashed()) $matrix->restore();
-            }
-        }
+        // Expense delegation limits follow the single authoritative 3-stage SoD seeder.
+        $this->call(ExpenseApprovalChainSeeder::class);
     }
 }
