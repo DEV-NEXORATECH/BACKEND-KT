@@ -160,6 +160,19 @@ class ApprovalWorkflowTest extends TestCase
 
         // 1. Project small (50M) -> Abil, Denny, Sandika, Megumi
         $this->assertSame(['Abil Ahmad Akbar', 'Denny Bhatara', 'Sandika', 'Sarah Megumi'], $l1Names(1, 50_000_000));
+        // 1b. Donor-funded project (FCDO, no project_id) 50M -> Abil included; INTERNAL donor 50M -> Abil excluded
+        $fcdoDonor = \App\Models\Master\Donor::create(['code' => '400011', 'name' => 'FCDO - UK Embassy', 'type' => 'Government', 'is_active' => true]);
+        $internalDonor = \App\Models\Master\Donor::create(['code' => '620001', 'name' => 'INTERNAL', 'type' => 'Internal', 'is_active' => true]);
+        $fcdoPreview = $workflow->previewFor('expense', new ExpenseRequest(['requester_id' => $requester->id, 'donor_id' => $fcdoDonor->id]), 50_000_000, $requester);
+        $this->assertSame(
+            ['Abil Ahmad Akbar', 'Denny Bhatara', 'Sandika', 'Sarah Megumi'],
+            collect($fcdoPreview['configured_steps'])->where('level', 1)->pluck('approver_name')->values()->all()
+        );
+        $internalPreview = $workflow->previewFor('expense', new ExpenseRequest(['requester_id' => $requester->id, 'donor_id' => $internalDonor->id]), 50_000_000, $requester);
+        $this->assertSame(
+            ['Denny Bhatara', 'Sandika', 'Sarah Megumi'],
+            collect($internalPreview['configured_steps'])->where('level', 1)->pluck('approver_name')->values()->all()
+        );
         // 2. Project 200M (> 178M) -> Denny, Sandika, Megumi (Abil excluded)
         $this->assertSame(['Denny Bhatara', 'Sandika', 'Sarah Megumi'], $l1Names(1, 200_000_000));
         // 3. Internal KT 100M (no project) -> Denny, Sandika, Megumi (Abil excluded: project-only)

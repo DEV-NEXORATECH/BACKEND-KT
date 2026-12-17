@@ -943,8 +943,9 @@ class ApprovalWorkflowService
         // lower level must then be completed in sequence before that level.
         // Example: a 120m transaction matches level 4 and therefore runs
         // levels 1, 2, 3, and 4 instead of jumping directly to level 4.
-        $hasProject = count($this->dimensionIds($entity, 'project_id')) === 1;
-        $scopeMatrix = function ($query) use ($module, $fiscalYearId, $entity, $hasProject) {
+        $hasProjectScope = $this->isProjectBudgetScope($entity);
+        $singleProjectId = count($this->dimensionIds($entity, 'project_id')) === 1 ? $this->dimensionIds($entity, 'project_id')[0] : null;
+        $scopeMatrix = function ($query) use ($module, $fiscalYearId, $entity, $hasProjectScope, $singleProjectId) {
             $query->where('module', $module)->where('is_active', true)
                 ->where(function ($scope) use ($fiscalYearId) {
                 // A transaction without a fiscal year may only use global matrices.
@@ -956,8 +957,8 @@ class ApprovalWorkflowService
                 })
                 ->where(fn ($q) => $q->whereNull('scope_type')
                     ->orWhere('scope_type', 'any')
-                    ->orWhere('scope_type', $hasProject ? 'project' : 'internal'))
-                ->where(fn ($q) => $q->whereNull('project_id')->orWhere('project_id', ($hasProject ? $this->dimensionIds($entity, 'project_id')[0] : null)))
+                    ->orWhere('scope_type', $hasProjectScope ? 'project' : 'internal'))
+                ->where(fn ($q) => $q->whereNull('project_id')->orWhere('project_id', $singleProjectId))
                 ->where(fn ($q) => $q->whereNull('donor_id')->orWhere('donor_id', (count($this->dimensionIds($entity, 'donor_id')) === 1 ? $this->dimensionIds($entity, 'donor_id')[0] : null)))
                 ->where(fn ($q) => $q->whereNull('department_id')->orWhere('department_id', (count($this->dimensionIds($entity, 'department_id')) === 1 ? $this->dimensionIds($entity, 'department_id')[0] : null)));
             return $query;
@@ -996,6 +997,32 @@ class ApprovalWorkflowService
         })->values();
 
         return $matrices;
+    }
+
+    /**
+     * Treat an expense as a project budget when it references a project OR a
+     * non-internal donor (e.g. FCDO, FGMC, Waterloo). Empty donor/project or
+     * donors marked Internal ("620001 - INTERNAL") resolve to Internal KT scope.
+     */
+    private function isProjectBudgetScope(Model $entity): bool
+    {
+        if (count($this->dimensionIds($entity, 'project_id')) > 0) {
+            return true;
+        }
+
+        $donorIds = $this->dimensionIds($entity, 'donor_id');
+        if (count($donorIds) === 0) {
+            return false;
+        }
+
+        return \App\Models\Master\Donor::withoutGlobalScope('fiscal_year_context')
+            ->whereIn('id', $donorIds)
+            ->get(['id', 'code', 'name', 'type'])
+            ->contains(function ($donor) {
+                $type = strtolower(trim((string) ($donor->type ?? '')));
+                $name = strtolower(trim((string) ($donor->name ?? '')));
+                return $type !== 'internal' && $name !== 'internal';
+            });
     }
 
     private function dimensionIds(Model $entity, string $field): array
